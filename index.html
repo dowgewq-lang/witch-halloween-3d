@@ -165,24 +165,26 @@ import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 const urlSeed = Number(new URLSearchParams(location.search).get("seed"));
 const CONFIG = {
   seed: Number.isFinite(urlSeed) && urlSeed > 0 ? urlSeed : Math.floor(Math.random() * 1e9),
-  world: { size: 760, segments: 190, radius: 300, maxAltitude: 170 },
-  fog: { color: 0x0c1230, density: 0.0085 },
-  sky: { zenith: 0x02030b, horizon: 0x141d45, moonDir: new THREE.Vector3(-0.55, 0.2, -0.8).normalize() },
-  castles: { count: 5, minDist: 120, maxDist: 230 },
+  world: { size: 780, segments: 210, radius: 300, maxAltitude: 170 },
+  fog: { color: 0x0e1538, density: 0.0056 },
+  sky: { zenith: 0x030512, horizon: 0x182352, moonDir: new THREE.Vector3(-0.52, 0.22, -0.82).normalize() },
+  castles: { count: 5, minDist: 120, maxDist: 225 },
+  arches: { count: 6 },
+  islands: { count: 10 },
   candies: { count: 20, pickupRadius: 2.8 },
-  ghosts: { count: 13 },
-  pumpkins: { count: 44 },
-  trees: { count: 180, variants: 4 },
-  rocks: { boulders: 170, spireClusters: 14 },
+  ghosts: { count: 14 },
+  pumpkins: { count: 54 },
+  trees: { count: 168, variants: 4 },
+  rocks: { boulders: 160, spireClusters: 14 },
   witch: { maxSpeed: 42, maxReverse: 10, accel: 16, brake: 24, drag: 0.5, turnRate: 1.55,
            climbRate: 14, clearance: 2.4, collisionPad: 1.4 },
   camera: { distance: 9.5, height: 3.6, lag: 6, lookAhead: 12, lookHeight: 2.6, fov: 62, fovBoost: 14 },
-  shadows: { mapSize: 2048, extent: 80 },
+  shadows: { mapSize: 2048, extent: 95 },
   candyColors: [0xff3b6b, 0x7dff5a, 0x4fd8ff, 0xffd23b, 0xc45bff, 0xff8a2b],
 };
 
 /* =============================================================================
- * 1. UTILS — seeded RNG, Perlin noise, math & geometry helpers
+ * 1. UTILS — seeded RNG, Perlin noise, math & procedural geometry helpers
  * ===========================================================================*/
 const { clamp, lerp, smoothstep, damp } = THREE.MathUtils;
 const TAU = Math.PI * 2;
@@ -239,11 +241,116 @@ function cylinderBetween(a, b, rStart, rEnd, segments = 8, openEnded = false) {
   g.translate(a.x, a.y, a.z);
   return g;
 }
+
+/**
+ * Smooth tapered TubeGeometry along any 3D curve (CatmullRomCurve3, etc.).
+ * Accepts fixed rStart/rEnd or a radius function rStart(t).
+ */
+function taperedTube(curve, tubularSegs, rStart, rEnd, radialSegs = 6, capEnds = false) {
+  const rFn = typeof rStart === "function" ? rStart : (t) => lerp(rStart, rEnd, t);
+  const frames = curve.computeFrenetFrames(tubularSegs, false);
+  const ringStride = radialSegs + 1;
+  const positions = [], normals = [], uvs = [], indices = [];
+  const P = new THREE.Vector3(), N = new THREE.Vector3(), B = new THREE.Vector3(), v = new THREE.Vector3();
+
+  for (let i = 0; i <= tubularSegs; i++) {
+    const t = i / tubularSegs;
+    curve.getPointAt(t, P);
+    N.copy(frames.normals[i]);
+    B.copy(frames.binormals[i]);
+    const r = Math.max(0.002, rFn(t));
+    for (let j = 0; j <= radialSegs; j++) {
+      const a = (j / radialSegs) * TAU;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      v.set(ca * N.x + sa * B.x, ca * N.y + sa * B.y, ca * N.z + sa * B.z).normalize();
+      positions.push(P.x + r * v.x, P.y + r * v.y, P.z + r * v.z);
+      normals.push(v.x, v.y, v.z);
+      uvs.push(j / radialSegs, t);
+    }
+  }
+  for (let i = 0; i < tubularSegs; i++) {
+    for (let j = 0; j < radialSegs; j++) {
+      const a = i * ringStride + j, b = (i + 1) * ringStride + j;
+      const c = (i + 1) * ringStride + (j + 1), d = i * ringStride + (j + 1);
+      indices.push(a, d, b, b, d, c);
+    }
+  }
+  if (capEnds) {
+    const addCap = (ringIdx, t, flip) => {
+      curve.getPointAt(t, P);
+      const centerIdx = positions.length / 3;
+      const tang = frames.tangents[ringIdx].clone().multiplyScalar(flip ? -1 : 1);
+      positions.push(P.x, P.y, P.z);
+      normals.push(tang.x, tang.y, tang.z);
+      uvs.push(0.5, 0.5);
+      const base = ringIdx * ringStride;
+      for (let j = 0; j < radialSegs; j++) {
+        if (flip) indices.push(centerIdx, base + j + 1, base + j);
+        else indices.push(centerIdx, base + j, base + j + 1);
+      }
+    };
+    addCap(0, 0, true);
+    addCap(tubularSegs, 1, false);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  return geo;
+}
+
+/** Concave gothic curved spire roof built via LatheGeometry with solid eaves overhang. */
+function makeCurvedRoofGeometry(r, h, segs = 14) {
+  const pts = [
+    new THREE.Vector2(r * 0.92, -0.32),
+    new THREE.Vector2(r * 1.18, -0.26),
+    new THREE.Vector2(r * 1.22, 0),
+  ];
+  const steps = 10;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const rad = Math.max(0.025, r * 1.22 * Math.pow(1 - t, 1.52));
+    pts.push(new THREE.Vector2(rad, h * t));
+  }
+  const geo = new THREE.LatheGeometry(pts, segs);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Safely merges heterogeneous BufferGeometries (handles mixed indexed/non-indexed
+ * and normalizes attributes so mergeGeometries never returns null).
+ */
 function mergeAndDispose(list) {
-  const merged = mergeGeometries(list, false);
-  list.forEach((g) => g.dispose());
+  const valid = list.filter(Boolean);
+  if (!valid.length) return null;
+  const anyNonIndexed = valid.some((g) => !g.index);
+  const prepared = valid.map((g) => {
+    const cur = anyNonIndexed && g.index ? g.toNonIndexed() : g;
+    if (cur !== g) g.dispose();
+    if (!cur.attributes.normal) cur.computeVertexNormals();
+    if (!cur.attributes.uv) {
+      cur.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(cur.attributes.position.count * 2), 2));
+    }
+    for (const k of Object.keys(cur.attributes)) {
+      if (k !== "position" && k !== "normal" && k !== "uv") cur.deleteAttribute(k);
+    }
+    return cur;
+  });
+  const merged = mergeGeometries(prepared, false);
+  prepared.forEach((g) => g.dispose());
   return merged;
 }
+
+function freezeStatic(obj) {
+  obj.traverse((child) => {
+    child.matrixAutoUpdate = false;
+    child.updateMatrix();
+  });
+  return obj;
+}
+
 function makeGlowTexture() {
   const c = document.createElement("canvas"); c.width = c.height = 128;
   const g = c.getContext("2d");
@@ -281,7 +388,7 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "hi
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.15;
+renderer.toneMappingExposure = 1.22;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 document.getElementById("app").appendChild(renderer.domElement);
@@ -294,7 +401,7 @@ const camera = new THREE.PerspectiveCamera(CONFIG.camera.fov, window.innerWidth 
 
 /**
  * Render pipeline stub.
- * [Stage 3] Replace with EffectComposer → RenderPass → UnrealBloomPass → OutputPass.
+ * [Stage 2/3] Replace with EffectComposer → RenderPass → UnrealBloomPass → OutputPass.
  * Every emissive material that should glow is tagged with `material.userData.bloom = true`.
  */
 const Pipeline = {
@@ -304,72 +411,101 @@ const Pipeline = {
 
 /* =============================================================================
  * 3. MATERIALS — central registry
- * [Stage 2] Swap these for PBR textures (map/normalMap/roughnessMap) in one place.
+ * Smooth shading for architectural/organic forms; flatShading ONLY for rocks.
+ * Roughness 0.65–0.9 for stone/fabric/wood; 0.2–0.35 for metal/candies.
  * ===========================================================================*/
 function createMaterials() {
-  const std = (o) => new THREE.MeshStandardMaterial(o);
-  const glow = (color, extra = {}) => {
-    const m = new THREE.MeshBasicMaterial({ color, ...extra });
+  const std = (o) => new THREE.MeshStandardMaterial({ flatShading: false, ...o });
+  const glow = (color, emissive, intensity = 1.6) => {
+    const m = std({ color, emissive: emissive ?? color, emissiveIntensity: intensity, roughness: 0.3, metalness: 0.05 });
     m.userData.bloom = true;
     return m;
   };
-  const M = {
-    terrain: std({ vertexColors: true, roughness: 1, metalness: 0, flatShading: true }),
-    rock: std({ color: 0x3b3944, roughness: 0.95, flatShading: true }),
-    spire: std({ color: 0x2b2932, roughness: 0.9, flatShading: true }),
-    tree: std({ color: 0x1d1612, roughness: 1, flatShading: true }),
+  return {
+    terrain: std({ vertexColors: true, roughness: 0.9, metalness: 0.02 }),
+    rock: std({ color: 0x424558, roughness: 0.88, metalness: 0.06, flatShading: true }),
+    spire: std({ color: 0x34384a, roughness: 0.86, metalness: 0.08, flatShading: true }),
+    islandTop: std({ color: 0x263427, roughness: 0.9, metalness: 0.0 }),
+    tree: std({ color: 0x2a1f19, roughness: 0.88, metalness: 0.02 }),
+    tombstone: std({ color: 0x5c6175, roughness: 0.85, metalness: 0.06 }),
+    fenceWood: std({ color: 0x382820, roughness: 0.88, metalness: 0.02 }),
     castle: {
-      stone: std({ color: 0x4a4753, roughness: 0.92, flatShading: true }),
-      trim: std({ color: 0x2a2732, roughness: 0.85, flatShading: true }),
-      roof: std({ color: 0x271a3d, roughness: 0.65, metalness: 0.2, flatShading: true }),
-      glow: glow(0xffa53a),
+      stone: std({ color: 0x62677e, roughness: 0.82, metalness: 0.08 }),
+      trim: std({ color: 0x40445a, roughness: 0.76, metalness: 0.14 }),
+      roof: std({ color: 0x342657, roughness: 0.66, metalness: 0.2 }),
+      iron: std({ color: 0x353a46, roughness: 0.28, metalness: 0.86 }),
+      windowDark: std({ color: 0x16192a, roughness: 0.3, metalness: 0.32 }),
+      glow: glow(0xffd082, 0xff9a2e, 1.8),
+      rockBase: std({ color: 0x393c4e, roughness: 0.88, metalness: 0.06, flatShading: true }),
     },
-    pumpkin: std({ color: 0xff6a10, roughness: 0.55, emissive: 0x2a0b00 }),
-    pumpkinFace: glow(0xffc23d),
-    pumpkinStem: std({ color: 0x3e4a1c, roughness: 0.9 }),
-    ghost: std({ color: 0xcfeaff, emissive: 0x4f8fc0, emissiveIntensity: 0.75, roughness: 0.4,
-                 transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide }),
-    ghostEye: new THREE.MeshBasicMaterial({ color: 0x04050a }),
+    pumpkin: std({ color: 0xff6f14, roughness: 0.68, metalness: 0.04, emissive: 0x2c0a00 }),
+    pumpkinFace: glow(0xffe785, 0xffa420, 2.1),
+    pumpkinStem: std({ color: 0x3f5424, roughness: 0.84 }),
+    pumpkinBase: std({ color: 0x140e0e, roughness: 0.9 }),
+    ghost: std({
+      color: 0xdcf4ff, emissive: 0x5ba8e8, emissiveIntensity: 0.8, roughness: 0.7, metalness: 0.04,
+      transparent: true, opacity: 0.48, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
+    }),
+    ghostTrail: std({
+      color: 0x9cd8ff, emissive: 0x4b94d8, emissiveIntensity: 0.65, roughness: 0.74,
+      transparent: true, opacity: 0.24, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
+    }),
+    ghostHoodInner: std({ color: 0x091224, roughness: 0.9, transparent: true, opacity: 0.36, depthWrite: false }),
+    ghostEye: (() => { const m = new THREE.MeshBasicMaterial({ color: 0xe6ffff }); m.userData.bloom = true; return m; })(),
     witch: {
-      robe: std({ color: 0x4a2672, roughness: 0.8, emissive: 0x1a0a2e }),
-      cape: std({ color: 0x3a1a5e, roughness: 0.85, emissive: 0x140824, side: THREE.DoubleSide }),
-      skin: std({ color: 0x9cc58a, roughness: 0.7, emissive: 0x0e1a0a }),
-      hat: std({ color: 0x2a1d3d, roughness: 0.7, emissive: 0x0d0716 }),
-      band: std({ color: 0x7b2cbf, roughness: 0.5 }),
-      gold: std({ color: 0xd4a017, roughness: 0.3, metalness: 0.85 }),
-      hair: std({ color: 0x262229, roughness: 0.9 }),
-      stocking: std({ color: 0x3b1f52, roughness: 0.8 }),
-      boot: std({ color: 0x0f0d12, roughness: 0.6 }),
-      wood: std({ color: 0x5a3a1e, roughness: 0.8 }),
-      straw: std({ color: 0xc9a24a, roughness: 0.95, side: THREE.DoubleSide }),
-      metal: std({ color: 0x2a2a2e, roughness: 0.4, metalness: 0.8 }),
-      eye: glow(0xd7ff6a),
-      lanternGlow: glow(0xffc06a),
+      robe: std({ color: 0x4a2675, roughness: 0.78, metalness: 0.05, emissive: 0x170a28 }),
+      cape: std({ color: 0x361859, roughness: 0.82, metalness: 0.04, emissive: 0x120720, side: THREE.DoubleSide }),
+      scarf: std({ color: 0xe06024, roughness: 0.75, metalness: 0.04, emissive: 0x2e0f03, side: THREE.DoubleSide }),
+      skin: std({ color: 0x9ec78c, roughness: 0.72, emissive: 0x0d180a }),
+      hat: std({ color: 0x2b1c42, roughness: 0.72, metalness: 0.06, emissive: 0x0f081c }),
+      band: std({ color: 0x8e36d8, roughness: 0.66, metalness: 0.08, emissive: 0x1d0930 }),
+      gold: std({ color: 0xebb828, roughness: 0.24, metalness: 0.88 }),
+      hair: std({ color: 0x2e243a, roughness: 0.74, metalness: 0.08, emissive: 0x0a0712, side: THREE.DoubleSide }),
+      stocking: std({ color: 0x472366, roughness: 0.8 }),
+      boot: std({ color: 0x1b1624, roughness: 0.68, metalness: 0.14 }),
+      wood: std({ color: 0x664224, roughness: 0.78, metalness: 0.04 }),
+      straw: std({ color: 0xd6ae54, roughness: 0.86, metalness: 0.02, side: THREE.DoubleSide }),
+      metal: std({ color: 0x3e4452, roughness: 0.26, metalness: 0.88 }),
+      eye: glow(0xd7ff6a, 0xa8ff30, 1.8),
+      lanternGlow: glow(0xfff2c6, 0xffaa38, 2.3),
     },
     candy: CONFIG.candyColors.map((c) => {
-      const m = std({ color: c, emissive: c, emissiveIntensity: 1.4, roughness: 0.25, metalness: 0.1 });
+      const m = std({ color: c, emissive: c, emissiveIntensity: 1.15, roughness: 0.24, metalness: 0.18 });
       m.userData.bloom = true;
       return m;
     }),
+    candyWhite: (() => {
+      const m = std({ color: 0xf7f2ff, emissive: 0xd8c8ff, emissiveIntensity: 0.35, roughness: 0.28, metalness: 0.08 });
+      m.userData.bloom = true;
+      return m;
+    })(),
+    candyStick: std({ color: 0xf0ecf8, roughness: 0.32, metalness: 0.06 }),
+    candyMiniPumpkin: glow(0xff8e22, 0xff6200, 0.95),
   };
-  return M;
 }
 const MAT = createMaterials();
 const glowTexture = makeGlowTexture();
 
 /* =============================================================================
- * 4. TERRAIN FIELD — analytic height function shared by mesh, props & physics
+ * 4. TERRAIN FIELD — smooth multi-octave fBm + soft rounded ridges
  * ===========================================================================*/
 const Terrain = {
   sites: [], // castle plateaus { x, z, h, inner, outer }
   baseHeight(x, z) {
-    let h = 0, amp = 1, freq = 0.0042, norm = 0;
-    for (let o = 0; o < 5; o++) { h += noise(x * freq, z * freq) * amp; norm += amp; amp *= 0.5; freq *= 2.03; }
-    h = (h / norm) * 62;
-    const ridge = 1 - Math.abs(noise(x * 0.011 + 31.7, z * 0.011 - 12.3));
-    h += ridge * ridge * ridge * 18;                       // jagged crags
+    let h = 0, amp = 1, freq = 0.0038, norm = 0;
+    for (let o = 0; o < 5; o++) {
+      h += noise(x * freq, z * freq) * amp;
+      norm += amp;
+      amp *= 0.48;
+      freq *= 2.02;
+    }
+    h = (h / norm) * 58;
+    // Soft rounded ridged noise (smooth near zero instead of sharp V-creases)
+    const rn = noise(x * 0.0095 + 31.7, z * 0.0095 - 12.3);
+    const softRidge = 1 - Math.sqrt(rn * rn + 0.035);
+    h += softRidge * softRidge * softRidge * 16;
     const d = Math.hypot(x, z - 30);
-    return h * (0.35 + 0.65 * smoothstep(d, 20, 90));     // calmer spawn basin
+    return h * (0.34 + 0.66 * smoothstep(d, 22, 95));     // calmer spawn basin
   },
   heightAt(x, z) {
     let h = this.baseHeight(x, z);
@@ -384,42 +520,53 @@ const Terrain = {
 function planCastleSites() {
   const { count, minDist, maxDist } = CONFIG.castles;
   for (let i = 0; i < count; i++) {
-    const a = i === 0 ? 0 : (i / count) * TAU + rand(-0.25, 0.25);
-    const d = i === 0 ? 125 : rand(minDist, maxDist);
-    const x = Math.sin(a) * d, z = -Math.cos(a) * d;       // castle 0 sits straight ahead of spawn
-    Terrain.sites.push({ x, z, h: Terrain.baseHeight(x, z) + rand(8, 15), inner: 29, outer: 62 });
+    const a = i === 0 ? 0 : (i / count) * TAU + rand(-0.22, 0.22);
+    const d = i === 0 ? 92 : rand(minDist, maxDist);
+    const x = Math.sin(a) * d, z = -Math.cos(a) * d;       // castle 0 looms straight ahead of spawn
+    Terrain.sites.push({ x, z, h: Terrain.baseHeight(x, z) + rand(9, 15), inner: 28, outer: 64 });
   }
 }
 
 function buildTerrainMesh() {
   const { size, segments } = CONFIG.world;
+  const half = size * 0.5;
   const geo = new THREE.PlaneGeometry(size, size, segments, segments);
   geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) pos.setY(i, Terrain.heightAt(pos.getX(i), pos.getZ(i)));
+
+  // Non-linear radial density warp: finer triangles across playable area, smooth stretch into fog
+  const warp = (v) => {
+    const u = clamp(v / half, -1, 1);
+    return Math.sign(u) * (0.64 * Math.abs(u) + 0.36 * Math.pow(Math.abs(u), 1.85)) * half;
+  };
+  for (let i = 0; i < pos.count; i++) {
+    const x = warp(pos.getX(i));
+    const z = warp(pos.getZ(i));
+    pos.setXYZ(i, x, Terrain.heightAt(x, z), z);
+  }
   geo.computeVertexNormals();
 
   const nrm = geo.attributes.normal;
   const colors = new Float32Array(pos.count * 3);
-  const cMoss = new THREE.Color(0x1a2416), cDirt = new THREE.Color(0x2b2219);
-  const cRock = new THREE.Color(0x3e3c47), cFrost = new THREE.Color(0x5d6074);
+  const cMoss = new THREE.Color(0x1f2c1c), cDirt = new THREE.Color(0x31271e);
+  const cRock = new THREE.Color(0x464758), cFrost = new THREE.Color(0x636880);
   const c = new THREE.Color();
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    c.copy(cMoss).lerp(cDirt, clamp(noise(x * 0.045, z * 0.045) + 0.5, 0, 1));
-    c.lerp(cRock, clamp((0.86 - nrm.getY(i)) * 4, 0, 1));             // steep → rock
-    c.lerp(cFrost, smoothstep(y, 30, 48));                              // peaks → frosty
+    c.copy(cMoss).lerp(cDirt, clamp(noise(x * 0.04, z * 0.04) + 0.5, 0, 1));
+    c.lerp(cRock, clamp((0.88 - nrm.getY(i)) * 4.2, 0, 1));
+    c.lerp(cFrost, smoothstep(y, 28, 48));
     colors.set([c.r, c.g, c.b], i * 3);
   }
   geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   const mesh = new THREE.Mesh(geo, MAT.terrain);
   mesh.receiveShadow = true;
   mesh.name = "terrain";
-  return mesh;
+  return freezeStatic(mesh);
 }
 
 /* =============================================================================
- * 5. SKY — gradient dome, stars, moon (follows the camera, never fogged)
+ * 5. SKY — gradient dome, stars (clear zone around moon halo), pale moon
  * ===========================================================================*/
 function buildSky() {
   const group = new THREE.Group();
@@ -432,173 +579,438 @@ function buildSky() {
   const fogC = new THREE.Color(CONFIG.fog.color), c = new THREE.Color();
   for (let i = 0; i < dome.attributes.position.count; i++) {
     const t = dome.attributes.position.getY(i) / R;
-    if (t < 0) c.copy(fogC); else c.copy(fogC).lerp(hor, smoothstep(t, 0, 0.08)).lerp(zen, Math.pow(t, 0.55));
+    if (t < 0) c.copy(fogC);
+    else c.copy(fogC).lerp(hor, smoothstep(t, 0, 0.09)).lerp(zen, Math.pow(t, 0.55));
     cols.set([c.r, c.g, c.b], i * 3);
   }
   dome.setAttribute("color", new THREE.BufferAttribute(cols, 3));
-  const domeMesh = new THREE.Mesh(dome, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false }));
+  const domeMesh = new THREE.Mesh(dome, new THREE.MeshBasicMaterial({
+    vertexColors: true, side: THREE.BackSide, fog: false, depthWrite: false,
+  }));
   domeMesh.renderOrder = -10;
   group.add(domeMesh);
 
-  // Stars on the upper hemisphere
-  const N = 1800, sp = new Float32Array(N * 3);
-  for (let i = 0; i < N; i++) {
-    const v = new THREE.Vector3(rand(-1, 1), rand(0.04, 1), rand(-1, 1)).normalize().multiplyScalar(1000);
-    sp.set([v.x, v.y, v.z], i * 3);
+  // Stars on the upper hemisphere — clean angular exclusion zone around moon & its halo
+  const N = 1650, sp = new Float32Array(N * 3), sc = new Float32Array(N * 3);
+  const moonDir = CONFIG.sky.moonDir;
+  const CLEAR_COS = Math.cos(THREE.MathUtils.degToRad(21)); // ~21° clean zone clears the full lunar halo
+  const v = new THREE.Vector3(), starCol = new THREE.Color();
+  let filled = 0, guard = 0;
+  while (filled < N && guard++ < N * 4) {
+    v.set(rand(-1, 1), rand(0.05, 1), rand(-1, 1)).normalize();
+    if (v.dot(moonDir) > CLEAR_COS) continue;
+    sp.set([v.x * 1000, v.y * 1000, v.z * 1000], filled * 3);
+    const bright = rand(0.55, 1.0);
+    starCol.setHSL(rand(0.58, 0.7), rand(0.12, 0.35), bright);
+    sc.set([starCol.r, starCol.g, starCol.b], filled * 3);
+    filled++;
   }
   const starGeo = new THREE.BufferGeometry();
-  starGeo.setAttribute("position", new THREE.BufferAttribute(sp, 3));
-  const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xd4dcff, size: 1.7, sizeAttenuation: false,
-    fog: false, transparent: true, opacity: 0.85, depthWrite: false }));
+  starGeo.setAttribute("position", new THREE.BufferAttribute(sp.subarray(0, filled * 3), 3));
+  starGeo.setAttribute("color", new THREE.BufferAttribute(sc.subarray(0, filled * 3), 3));
+  const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({
+    vertexColors: true, size: 1.8, sizeAttenuation: false,
+    fog: false, transparent: true, opacity: 0.9, depthWrite: false,
+  }));
   stars.renderOrder = -9;
   group.add(stars);
 
   // Huge pale moon on the horizon + halo
-  const moonPos = CONFIG.sky.moonDir.clone().multiplyScalar(900);
-  const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture, color: 0x9fb4ff, fog: false,
-    transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending }));
-  halo.position.copy(moonPos); halo.scale.setScalar(520); halo.renderOrder = -8;
-  const moon = new THREE.Sprite(new THREE.SpriteMaterial({ map: makeMoonTexture(), color: 0xfff6dc, fog: false, depthWrite: false }));
+  const moonPos = moonDir.clone().multiplyScalar(900);
+  const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: glowTexture, color: 0xa6bdff, fog: false,
+    transparent: true, opacity: 0.56, depthWrite: false, blending: THREE.AdditiveBlending,
+  }));
+  halo.position.copy(moonPos); halo.scale.setScalar(500); halo.renderOrder = -8;
+  const moon = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: makeMoonTexture(), color: 0xfff8e2, fog: false, depthWrite: false,
+  }));
   moon.material.userData.bloom = true;
-  moon.position.copy(moonPos); moon.scale.setScalar(170); moon.renderOrder = -7;
+  moon.position.copy(moonPos); moon.scale.setScalar(172); moon.renderOrder = -7;
   group.add(halo, moon);
   return group;
 }
 
 /* =============================================================================
- * 6. LIGHTING — hemisphere fill, moon key light (shadow follows player)
+ * 6. LIGHTING — hemisphere fill + moon key light + cool moonlight rim fill
  * ===========================================================================*/
 function buildLights() {
-  const hemi = new THREE.HemisphereLight(0x4a5a9a, 0x1a1020, 0.6);
-  const moon = new THREE.DirectionalLight(0xb8c8ff, 1.7);
+  const hemi = new THREE.HemisphereLight(0x6c86d6, 0x251a34, 0.98);
+  const moon = new THREE.DirectionalLight(0xcce0ff, 2.35);
   moon.castShadow = true;
   const S = CONFIG.shadows;
   moon.shadow.mapSize.set(S.mapSize, S.mapSize);
-  Object.assign(moon.shadow.camera, { left: -S.extent, right: S.extent, top: S.extent, bottom: -S.extent, near: 1, far: 700 });
+  Object.assign(moon.shadow.camera, {
+    left: -S.extent, right: S.extent, top: S.extent, bottom: -S.extent, near: 1, far: 700,
+  });
   moon.shadow.camera.updateProjectionMatrix();
   moon.shadow.normalBias = 0.05;
   moon.shadow.bias = -0.0005;
-  scene.add(hemi, moon, moon.target);
-  return { hemi, moon };
+
+  // Cool rim/counter-fill light so castle relief, buttresses & witch back read crisply at night
+  const rimDir = new THREE.Vector3(0.7, 0.42, 0.58).normalize();
+  const rim = new THREE.DirectionalLight(0x7899f2, 1.05);
+  rim.position.copy(rimDir).multiplyScalar(300);
+
+  scene.add(hemi, moon, moon.target, rim);
+  return { hemi, moon, rim };
 }
 
 /* =============================================================================
- * 7. PROPS — castles, rocks, trees, pumpkins
+ * 7. PROPS — gothic castles, arches, floating islands, rocks, trees, graveyard, pumpkins
  * ===========================================================================*/
 const colliders = [];          // { type:'cyl'|'seg', ..., yMin, yMax } used by flight physics
 
-function buildCastle(site) {
-  const parts = { stone: [], trim: [], roof: [], glow: [] };
-  const baseY = site.h - 2;
-  const spots = { candies: [], pumpkins: [], ghosts: [] };
-  const towers = [];
+/** Shared helper for castle battlements merlons (rendered in 1 InstancedMesh). */
+const _merlonDummy = new THREE.Object3D();
+function pushMerlon(list, x, y, z, yaw, sx = 1, sy = 1, sz = 1) {
+  _merlonDummy.position.set(x, y, z);
+  _merlonDummy.rotation.set(0, yaw, 0);
+  _merlonDummy.scale.set(sx, sy, sz);
+  _merlonDummy.updateMatrix();
+  list.push(_merlonDummy.matrix.clone());
+}
 
-  function addTower(x, z, r, h, { turrets = 0 } = {}) {
-    const top = baseY + h;
-    parts.stone.push(placed(new THREE.CylinderGeometry(r, r * 1.15, h, 12), x, baseY + h / 2, z));
-    parts.trim.push(placed(new THREE.CylinderGeometry(r * 1.25, r * 1.35, 2.6, 12), x, baseY + 1.3, z));    // plinth
-    parts.trim.push(placed(new THREE.CylinderGeometry(r * 1.28, r, 1.4, 12), x, top + 0.7, z));             // corbel
-    const nB = Math.max(8, Math.round(r * 3));
-    for (let k = 0; k < nB; k++) {                                                                          // battlements
-      const a = (k / nB) * TAU;
-      parts.stone.push(placed(new THREE.BoxGeometry(0.7, 1.3, 0.6), x + Math.sin(a) * r * 1.18, top + 2.0, z + Math.cos(a) * r * 1.18, 0, a, 0));
+function buildCastleMerlons(matrices) {
+  if (!matrices.length) return new THREE.Group();
+  // Beveled gothic merlon with sloped stone cap
+  const body = new THREE.BoxGeometry(0.82, 1.15, 0.64);
+  const cap = placed(new THREE.BoxGeometry(0.92, 0.22, 0.74), 0, 0.66, 0);
+  const geo = mergeAndDispose([body, cap]);
+  const mesh = new THREE.InstancedMesh(geo, MAT.castle.stone, matrices.length);
+  matrices.forEach((m, i) => mesh.setMatrixAt(i, m));
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.computeBoundingSphere();
+  mesh.name = "castle-merlons";
+  return freezeStatic(mesh);
+}
+
+function buildCastle(site, merlonMatrices) {
+  const parts = { stone: [], trim: [], roof: [], iron: [], windowDark: [], glow: [], rockBase: [] };
+  const baseY = site.h - 2.2;
+  const spots = { candies: [], pumpkins: [], ghosts: [] };
+
+  // Expanded rocky foundation cradling the castle plateau
+  const rockFoundation = new THREE.CylinderGeometry(site.inner * 0.82, site.inner * 1.18, 12, 14, 3);
+  const rfp = rockFoundation.attributes.position, rv = new THREE.Vector3();
+  for (let i = 0; i < rfp.count; i++) {
+    rv.fromBufferAttribute(rfp, i);
+    const ang = Math.atan2(rv.x, rv.z);
+    const radNoise = 1 + 0.14 * Math.sin(ang * 5 + site.x) + 0.08 * Math.cos(ang * 9 - site.z);
+    const topMask = smoothstep(rv.y, -6, 4);
+    rv.x *= lerp(radNoise, 0.96, topMask * 0.45);
+    rv.z *= lerp(radNoise, 0.96, topMask * 0.45);
+    if (rv.y < 5.2) rv.y += noise(rv.x * 0.12 + site.x, rv.z * 0.12 + site.z) * 2.2;
+    rfp.setXYZ(i, rv.x, rv.y, rv.z);
+  }
+  rockFoundation.computeVertexNormals();
+  parts.rockBase.push(placed(rockFoundation, site.x, baseY - 4.2, site.z));
+
+  /** Wrought-iron spire finial: slender rod + orb + gothic cross / weathervane. */
+  function addFinial(x, y, z, scale = 1, style = 0) {
+    const h = 3.2 * scale;
+    parts.iron.push(placed(new THREE.CylinderGeometry(0.04 * scale, 0.09 * scale, h, 6), x, y + h * 0.5, z));
+    parts.iron.push(placed(new THREE.SphereGeometry(0.18 * scale, 8, 6), x, y + h * 0.52, z));
+    const yaw = rand(0, TAU);
+    if (style % 2 === 0) {
+      // Gothic cross
+      parts.iron.push(placed(new THREE.BoxGeometry(1.15 * scale, 0.09 * scale, 0.09 * scale), x, y + h * 0.72, z, 0, yaw, 0));
+      parts.iron.push(placed(new THREE.OctahedronGeometry(0.14 * scale, 0), x, y + h, z));
+    } else {
+      // Weathervane pointer & crescent tail
+      parts.iron.push(placed(new THREE.BoxGeometry(1.4 * scale, 0.07 * scale, 0.05 * scale), x, y + h * 0.78, z, 0, yaw, 0));
+      const dx = Math.cos(yaw) * 0.72 * scale, dz = -Math.sin(yaw) * 0.72 * scale;
+      parts.iron.push(placed(new THREE.ConeGeometry(0.16 * scale, 0.42 * scale, 4), x + dx, y + h * 0.78, z + dz, 0, yaw, -Math.PI / 2));
+      parts.iron.push(placed(new THREE.BoxGeometry(0.32 * scale, 0.36 * scale, 0.05 * scale), x - dx * 0.85, y + h * 0.78, z - dz * 0.85, 0, yaw, 0));
     }
-    const sh = r * rand(2.6, 3.6);                                                                         // gothic spire
-    parts.roof.push(placed(new THREE.ConeGeometry(r * 1.05, sh, 12), x, top + 1.4 + sh / 2, z));
-    parts.trim.push(placed(new THREE.CylinderGeometry(0.06, 0.06, 2.4, 4), x, top + 1.4 + sh + 1.0, z));    // finial
-    // Pointed windows (some lit)
-    const levels = Math.floor(h / 6);
-    for (let L = 1; L < levels; L++) {
-      const y = baseY + L * 6 + rand(-0.5, 0.5);
-      const rr = r * 1.15 - r * 0.15 * ((y - baseY) / h) + 0.02;
-      for (let w = randInt(2, 4); w > 0; w--) {
-        const a = rand(0, TAU);
-        const list = rng() < 0.5 ? parts.glow : parts.trim;
-        list.push(placed(new THREE.BoxGeometry(0.75, 1.5, 0.4), x + Math.sin(a) * rr, y, z + Math.cos(a) * rr, 0, a, 0));
-        list.push(placed(new THREE.ConeGeometry(0.42, 0.6, 4), x + Math.sin(a) * rr, y + 1.05, z + Math.cos(a) * rr, 0, a + Math.PI / 4, 0));
-      }
-    }
-    // Cantilevered mini turrets
-    for (let t = 0; t < turrets; t++) {
-      const a = (t / turrets) * TAU + rand(-0.3, 0.3);
-      const tx = x + Math.sin(a) * r * 1.12, tz = z + Math.cos(a) * r * 1.12, ty = top - 3;
-      parts.stone.push(placed(new THREE.CylinderGeometry(r * 0.3, r * 0.3, 4, 8), tx, ty, tz));
-      parts.trim.push(placed(new THREE.ConeGeometry(r * 0.3, 2, 8), tx, ty - 3, tz, Math.PI));
-      parts.roof.push(placed(new THREE.ConeGeometry(r * 0.36, r * 1.4, 8), tx, ty + 2 + r * 0.7, tz));
-    }
-    colliders.push({ type: "cyl", x, z, r: r * 1.22, yMin: -Infinity, yMax: top + 1.4 + sh * 0.55 });
-    const pa = rand(0, TAU);
-    spots.pumpkins.push(new THREE.Vector3(x + Math.sin(pa) * (r * 1.4 + 1.8), 0, z + Math.cos(pa) * (r * 1.4 + 1.8)));
-    const tower = { x, z, r, h, top };
-    towers.push(tower);
-    return tower;
   }
 
-  function addBridge(a, b, y) {
+  /** Deep recessed pointed gothic lancet window with stone arch frame & dark mullions. */
+  function addGothicWindow(x, y, z, angle, w = 1.1, h = 2.5, lit = true) {
+    const nx = Math.sin(angle), nz = Math.cos(angle);
+    const tx = Math.cos(angle), tz = -Math.sin(angle);
+    const placeLocal = (geo, lx, ly, lz, rx = 0, ry = 0, rz = 0) => {
+      const wx = x + tx * lx + nx * lz;
+      const wz = z + tz * lx + nz * lz;
+      return placed(geo, wx, y + ly, wz, rx, angle + ry, rz);
+    };
+    const paneList = lit ? parts.glow : parts.windowDark;
+    // Recessed glass pane (rectangular shaft + pointed lancet apex)
+    paneList.push(placeLocal(new THREE.BoxGeometry(w * 0.86, h * 0.74, 0.14), 0, 0, 0.06));
+    paneList.push(placeLocal(new THREE.ConeGeometry(w * 0.61, h * 0.44, 4), 0, h * 0.56, 0.06, 0, Math.PI / 4, 0));
+    // Projecting stone sill + jamb pilasters + pointed gothic arch hood
+    parts.trim.push(placeLocal(new THREE.BoxGeometry(w * 1.24, 0.22, 0.48), 0, -h * 0.39, 0.18));
+    for (const s of [-1, 1]) {
+      parts.trim.push(placeLocal(new THREE.BoxGeometry(0.18, h * 0.8, 0.42), s * (w * 0.5), 0.02, 0.16));
+      parts.trim.push(placeLocal(new THREE.BoxGeometry(0.17, h * 0.54, 0.44), s * (w * 0.26), h * 0.57, 0.17, 0, 0, s * 0.54));
+    }
+    // Dark vertical + horizontal gothic window mullions (переплёты)
+    parts.trim.push(placeLocal(new THREE.BoxGeometry(0.08, h * 0.96, 0.18), 0, h * 0.12, 0.15));
+    parts.trim.push(placeLocal(new THREE.BoxGeometry(w * 0.88, 0.08, 0.18), 0, h * 0.18, 0.15));
+    parts.trim.push(placeLocal(new THREE.BoxGeometry(w * 0.88, 0.08, 0.18), 0, -h * 0.12, 0.15));
+  }
+
+  /** Corbeled projecting stone balcony with gothic balustrade & glowing tall doors. */
+  function addBalcony(cx, cz, radius, y, angle) {
+    const nx = Math.sin(angle), nz = Math.cos(angle);
+    const tx = Math.cos(angle), tz = -Math.sin(angle);
+    const w = 3.2, depth = 1.65;
+    const bx = cx + nx * (radius + depth * 0.45), bz = cz + nz * (radius + depth * 0.45);
+    parts.trim.push(placed(new THREE.BoxGeometry(w, 0.36, depth), bx, y, bz, 0, angle, 0));
+    // Supporting stone corbel brackets underneath
+    for (const s of [-1.1, 0, 1.1]) {
+      const mx = cx + nx * (radius + depth * 0.32) + tx * s;
+      const mz = cz + nz * (radius + depth * 0.32) + tz * s;
+      parts.trim.push(placed(new THREE.ConeGeometry(0.32, 1.35, 4), mx, y - 0.8, mz, Math.PI, angle + Math.PI / 4, 0));
+    }
+    // Front & side gothic railings
+    const fx = cx + nx * (radius + depth * 0.88), fz = cz + nz * (radius + depth * 0.88);
+    parts.trim.push(placed(new THREE.BoxGeometry(w + 0.1, 0.18, 0.2), fx, y + 1.05, fz, 0, angle, 0));
+    for (let i = -3; i <= 3; i++) {
+      const px = fx + tx * (i * 0.48), pz = fz + tz * (i * 0.48);
+      parts.stone.push(placed(new THREE.BoxGeometry(0.14, 0.88, 0.14), px, y + 0.56, pz, 0, angle, 0));
+    }
+    for (const s of [-1, 1]) {
+      const sx = bx + tx * s * (w * 0.48), sz = bz + tz * s * (w * 0.48);
+      parts.trim.push(placed(new THREE.BoxGeometry(0.18, 0.9, depth), sx, y + 0.55, sz, 0, angle, 0));
+      parts.iron.push(placed(new THREE.ConeGeometry(0.16, 0.55, 4), fx + tx * s * (w * 0.48), y + 1.42, fz + tz * s * (w * 0.48), 0, angle + Math.PI / 4, 0));
+    }
+    // Tall glowing gothic balcony portal behind railing
+    addGothicWindow(cx + nx * (radius + 0.04), y + 1.65, cz + nz * (radius + 0.04), angle, 1.45, 3.1, true);
+  }
+
+  /** Multi-level gothic tower with stepped buttresses, corbels, turrets, balconies & curved spire. */
+  function addTower(x, z, r, h, { isKeep = false, turrets = 0, balconies = 0 } = {}) {
+    const segs = isKeep ? 14 : 12;
+    const lowerH = h * 0.36;
+    const upperH = h - lowerH;
+    const midY = baseY + lowerH;
+    const top = baseY + h;
+
+    // 1. Stepped expanded masonry plinth + lower armored drum
+    parts.trim.push(placed(new THREE.CylinderGeometry(r * 1.28, r * 1.46, 3.4, segs), x, baseY + 1.4, z));
+    parts.stone.push(placed(new THREE.CylinderGeometry(r * 1.12, r * 1.24, lowerH, segs), x, baseY + lowerH * 0.5, z));
+    // Belt-course cornice ring separating lower & upper tiers
+    parts.trim.push(placed(new THREE.CylinderGeometry(r * 1.2, r * 1.15, 0.85, segs), x, midY, z));
+    // Upper tower shaft
+    parts.stone.push(placed(new THREE.CylinderGeometry(r * 0.96, r * 1.04, upperH, segs), x, midY + upperH * 0.5, z));
+
+    // 2. Stepped vertical gothic buttresses (контрфорсы) around shaft
+    const nButt = isKeep ? 8 : 5;
+    for (let k = 0; k < nButt; k++) {
+      const a = (k / nButt) * TAU + (isKeep ? 0 : 0.3);
+      const nx = Math.sin(a), nz = Math.cos(a);
+      // Lower tier buttress
+      const b1h = lowerH + upperH * 0.25;
+      parts.trim.push(placed(new THREE.BoxGeometry(0.95, b1h, 1.45), x + nx * (r * 1.16), baseY + b1h * 0.5, z + nz * (r * 1.16), 0, a, 0));
+      // Sloped stone cap on lower tier
+      parts.trim.push(placed(new THREE.BoxGeometry(1.0, 0.35, 1.55), x + nx * (r * 1.16), baseY + b1h + 0.12, z + nz * (r * 1.16), 0.28, a, 0));
+      // Upper thinner vertical rib climbing to corbel
+      const b2h = upperH * 0.62;
+      parts.stone.push(placed(new THREE.BoxGeometry(0.58, b2h, 0.82), x + nx * (r * 1.0), midY + upperH * 0.2 + b2h * 0.5, z + nz * (r * 1.0), 0, a, 0));
+    }
+
+    // 3. Overhanging machicolation crown gallery + radial corbel brackets + parapet + instanced merlons
+    parts.trim.push(placed(new THREE.CylinderGeometry(r * 1.24, r * 0.98, 1.65, segs), x, top - 0.1, z));
+    parts.stone.push(placed(new THREE.CylinderGeometry(r * 1.22, r * 1.22, 1.15, segs), x, top + 1.25, z));
+    const nCorbels = Math.max(10, Math.round(r * 2.6));
+    for (let k = 0; k < nCorbels; k++) {
+      const a = (k / nCorbels) * TAU;
+      parts.trim.push(placed(new THREE.BoxGeometry(0.32, 1.1, 0.72), x + Math.sin(a) * r * 1.08, top - 0.45, z + Math.cos(a) * r * 1.08, -0.35, a, 0));
+    }
+    const nMerlons = Math.max(8, Math.round(r * 2.8));
+    for (let k = 0; k < nMerlons; k++) {
+      const a = (k / nMerlons) * TAU;
+      pushMerlon(merlonMatrices, x + Math.sin(a) * r * 1.16, top + 2.38, z + Math.cos(a) * r * 1.16, a, 1, 1, 1);
+    }
+
+    // 4. Concave curved gothic roof (LatheGeometry) + wrought-iron finial / weathervane
+    const roofBaseY = top + 1.85;
+    const spireH = r * rand(2.9, 3.8);
+    parts.roof.push(placed(makeCurvedRoofGeometry(r * 1.05, spireH, segs), x, roofBaseY, z));
+    addFinial(x, roofBaseY + spireH - 0.1, z, isKeep ? 1.3 : 0.9, isKeep ? 0 : 1);
+
+    // 5. Recessed pointed gothic windows on multiple stories (between buttresses)
+    const levels = Math.max(2, Math.floor(h / 7.2));
+    for (let L = 1; L < levels; L++) {
+      const wy = baseY + L * 7.2 + rand(-0.4, 0.4);
+      if (wy > top - 3.2) continue;
+      const frac = (wy - baseY) / h;
+      const wr = frac < 0.36 ? lerp(r * 1.24, r * 1.12, frac / 0.36) : lerp(r * 1.04, r * 0.96, (frac - 0.36) / 0.64);
+      const winCount = isKeep ? 4 : 3;
+      for (let w = 0; w < winCount; w++) {
+        // Place midway between buttresses so windows never clip ribs
+        const bIdx = Math.floor((w / winCount) * nButt);
+        const a = ((bIdx + 0.5) / nButt) * TAU + (isKeep ? 0 : 0.3);
+        const lit = rng() < 0.62;
+        addGothicWindow(x + Math.sin(a) * wr, wy, z + Math.cos(a) * wr, a, isKeep ? 1.18 : 0.92, isKeep ? 2.65 : 2.15, lit);
+      }
+    }
+
+    // 6. Cantilevered bartizan turrets with curved roofs & finials
+    for (let t = 0; t < turrets; t++) {
+      const a = (t / turrets) * TAU + (isKeep ? 0.4 : rand(-0.2, 0.2));
+      const tr = r * 0.31;
+      const tx = x + Math.sin(a) * (r * 1.14), tz = z + Math.cos(a) * (r * 1.14), ty = top - 2.4;
+      parts.trim.push(placed(new THREE.ConeGeometry(tr * 1.05, 2.8, 10), tx, ty - 3.0, tz, Math.PI));
+      parts.stone.push(placed(new THREE.CylinderGeometry(tr, tr * 0.96, 4.4, 10), tx, ty + 0.6, tz));
+      parts.trim.push(placed(new THREE.CylinderGeometry(tr * 1.16, tr, 0.55, 10), tx, ty + 3.05, tz));
+      const tSpire = tr * 3.6;
+      parts.roof.push(placed(makeCurvedRoofGeometry(tr * 1.08, tSpire, 10), tx, ty + 3.3, tz));
+      addFinial(tx, ty + 3.3 + tSpire - 0.1, tz, 0.55, t + 1);
+      addGothicWindow(tx + Math.sin(a) * tr, ty + 0.7, tz + Math.cos(a) * tr, a, 0.58, 1.35, true);
+    }
+
+    // 7. Projecting stone balconies
+    for (let b = 0; b < balconies; b++) {
+      const a = (b / balconies) * TAU + Math.PI * 0.18;
+      const by = midY + upperH * 0.35;
+      addBalcony(x, z, r * 1.0, by, a);
+    }
+
+    colliders.push({ type: "cyl", x, z, r: r * 1.24, yMin: -Infinity, yMax: roofBaseY + spireH * 0.55 });
+    const pa = rand(0, TAU);
+    spots.pumpkins.push(new THREE.Vector3(x + Math.sin(pa) * (r * 1.5 + 2.2), 0, z + Math.cos(pa) * (r * 1.5 + 2.2)));
+    return { x, z, r, h, top };
+  }
+
+  /** Covered enclosed gothic sky-gallery OR open arched stone bridge between towers. */
+  function addConnection(a, b, y, covered) {
     const dir = new THREE.Vector3(b.x - a.x, 0, b.z - a.z).normalize();
-    const start = new THREE.Vector3(a.x, 0, a.z).addScaledVector(dir, a.r * 0.9);
-    const end = new THREE.Vector3(b.x, 0, b.z).addScaledVector(dir, -b.r * 0.9);
+    const start = new THREE.Vector3(a.x, 0, a.z).addScaledVector(dir, a.r * 0.92);
+    const end = new THREE.Vector3(b.x, 0, b.z).addScaledVector(dir, -b.r * 0.92);
     const L = start.distanceTo(end);
-    if (L < 3) return;
+    if (L < 3.5) return;
     const mid = start.clone().add(end).multiplyScalar(0.5).setY(y);
     const qZ = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
     const qX = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), dir);
     const right = new THREE.Vector3(dir.z, 0, -dir.x);
-    parts.stone.push(placedQ(new THREE.BoxGeometry(2.6, 0.7, L), mid, qZ));
-    for (const s of [-1, 1]) {
-      parts.trim.push(placedQ(new THREE.BoxGeometry(0.25, 0.8, L), mid.clone().addScaledVector(right, s * 1.2).setY(y + 0.7), qZ));
+    const yaw = Math.atan2(dir.x, dir.z);
+
+    // Supporting stone deck + graceful under-arch ribs
+    parts.stone.push(placedQ(new THREE.BoxGeometry(2.8, 0.78, L), mid, qZ));
+    const R = L * 0.5, flat = 0.58;
+    const archC = mid.clone().setY(y - 0.42 - R * flat);
+    for (const s of [-0.95, 0.95]) {
+      parts.trim.push(placedQ(new THREE.TorusGeometry(R, 0.34, 6, 18, Math.PI), archC.clone().addScaledVector(right, s), qX, new THREE.Vector3(1, flat, 1)));
     }
-    const R = L / 2, flat = 0.6;
-    const archC = mid.clone().setY(y - 0.35 - R * flat);
-    parts.trim.push(placedQ(new THREE.TorusGeometry(R, 0.45, 6, 20, Math.PI), archC, qX, new THREE.Vector3(1, flat, 1)));
-    colliders.push({ type: "seg", ax: start.x, az: start.z, bx: end.x, bz: end.z, hw: 1.3, yMin: y - 0.6, yMax: y + 1.2 });
-    spots.candies.push(new THREE.Vector3(mid.x, archC.y - 1.5, mid.z));         // fly under the arch!
+
+    if (covered) {
+      // Enclosed stone gallery with rhythmic glowing arched windows & pitched slate roof
+      const galH = 3.1;
+      parts.stone.push(placedQ(new THREE.BoxGeometry(2.55, galH, L), mid.clone().setY(y + 0.35 + galH * 0.5), qZ));
+      // Pitched triangular gable roof running along gallery
+      const roofShape = new THREE.Shape([new THREE.Vector2(-1.62, 0), new THREE.Vector2(1.62, 0), new THREE.Vector2(0, 1.85)]);
+      const roofGeo = new THREE.ExtrudeGeometry(roofShape, { depth: L, bevelEnabled: false });
+      roofGeo.translate(0, 0, -L * 0.5);
+      parts.roof.push(placedQ(roofGeo, mid.clone().setY(y + 0.35 + galH), qZ));
+      // Small lit gallery windows on both sides
+      const nW = Math.max(2, Math.floor(L / 3.2));
+      for (let i = 1; i <= nW; i++) {
+        const frac = i / (nW + 1);
+        const wp = start.clone().lerp(end, frac);
+        for (const s of [-1, 1]) {
+          const sideAngle = Math.atan2(right.x * s, right.z * s);
+          addGothicWindow(wp.x + right.x * s * 1.28, y + 1.9, wp.z + right.z * s * 1.28, sideAngle, 0.62, 1.35, true);
+        }
+      }
+      colliders.push({ type: "seg", ax: start.x, az: start.z, bx: end.x, bz: end.z, hw: 1.5, yMin: y - 0.6, yMax: y + galH + 2.1 });
+    } else {
+      // Open crenellated stone bridge with parapets & instanced merlons
+      for (const s of [-1, 1]) {
+        parts.trim.push(placedQ(new THREE.BoxGeometry(0.32, 0.9, L), mid.clone().addScaledVector(right, s * 1.24).setY(y + 0.78), qZ));
+        for (let k = 1.1; k < L - 0.6; k += 2.1) {
+          const mp = start.clone().addScaledVector(dir, k).addScaledVector(right, s * 1.24);
+          pushMerlon(merlonMatrices, mp.x, y + 1.58, mp.z, yaw + Math.PI * 0.5, 0.75, 0.65, 0.55);
+        }
+      }
+      colliders.push({ type: "seg", ax: start.x, az: start.z, bx: end.x, bz: end.z, hw: 1.4, yMin: y - 0.6, yMax: y + 1.4 });
+    }
+    spots.candies.push(new THREE.Vector3(mid.x, Math.max(Terrain.heightAt(mid.x, mid.z) + 4.5, archC.y - 1.2), mid.z));
   }
 
+  /** Fortified curtain wall with outer buttresses and instanced merlons. */
   function addWall(a, b) {
     const dir = new THREE.Vector3(b.x - a.x, 0, b.z - a.z);
     const L = dir.length(); dir.normalize();
-    const wallH = rand(6, 9);
+    const wallH = rand(7.5, 10.5);
     const mid = new THREE.Vector3((a.x + b.x) / 2, baseY + wallH / 2, (a.z + b.z) / 2);
     const qZ = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
-    parts.stone.push(placedQ(new THREE.BoxGeometry(1.6, wallH, L), mid, qZ));
-    for (let k = 0.5; k < L; k += 1.6) {
-      const p = new THREE.Vector3(a.x, baseY + wallH + 0.55, a.z).addScaledVector(dir, k);
-      parts.stone.push(placedQ(new THREE.BoxGeometry(0.9, 1.1, 0.8), p, qZ));
+    const right = new THREE.Vector3(dir.z, 0, -dir.x);
+    const yaw = Math.atan2(dir.x, dir.z);
+
+    parts.stone.push(placedQ(new THREE.BoxGeometry(1.9, wallH, L), mid, qZ));
+    parts.trim.push(placedQ(new THREE.BoxGeometry(2.3, 0.6, L), mid.clone().setY(baseY + wallH + 0.1), qZ));
+    // Wall buttresses every ~4.5m
+    for (let k = 3.5; k < L - 3.5; k += 4.5) {
+      const bp = new THREE.Vector3(a.x, baseY + wallH * 0.45, a.z).addScaledVector(dir, k);
+      for (const s of [-1, 1]) {
+        parts.trim.push(placedQ(new THREE.BoxGeometry(0.75, wallH * 0.85, 0.9), bp.clone().addScaledVector(right, s * 1.1), qZ));
+      }
     }
-    colliders.push({ type: "seg", ax: a.x, az: a.z, bx: b.x, bz: b.z, hw: 1.0, yMin: -Infinity, yMax: baseY + wallH + 1.2 });
+    // Instanced merlons along curtain wall
+    for (let k = 1.2; k < L - 1.2; k += 1.95) {
+      const mp = new THREE.Vector3(a.x, baseY + wallH + 0.95, a.z).addScaledVector(dir, k);
+      pushMerlon(merlonMatrices, mp.x, mp.y, mp.z, yaw + Math.PI * 0.5, 1.0, 0.95, 1.0);
+    }
+    colliders.push({ type: "seg", ax: a.x, az: a.z, bx: b.x, bz: b.z, hw: 1.15, yMin: -Infinity, yMax: baseY + wallH + 1.6 });
   }
 
+  /** Grand gothic gatehouse with pointed arch, portcullis spikes & twin mini turrets. */
   function addGate(keep) {
     const toCenter = new THREE.Vector3(-site.x, 0, -site.z).normalize();
-    const c = new THREE.Vector3(keep.x, 0, keep.z).addScaledVector(toCenter, keep.r + 8);
+    const c = new THREE.Vector3(keep.x, 0, keep.z).addScaledVector(toCenter, keep.r + 9.5);
     const right = new THREE.Vector3(toCenter.z, 0, -toCenter.x);
-    const pillarH = 9, R = 3.3;
+    const gateYaw = Math.atan2(toCenter.x, toCenter.z);
+    const pillarH = 10.5, R = 3.8;
+
     for (const s of [-1, 1]) {
       const p = c.clone().addScaledVector(right, s * R);
-      parts.stone.push(placed(new THREE.BoxGeometry(1.5, pillarH, 1.5), p.x, baseY + pillarH / 2, p.z, 0, Math.atan2(toCenter.x, toCenter.z), 0));
-      parts.roof.push(placed(new THREE.ConeGeometry(1.0, 2.2, 4), p.x, baseY + pillarH + 1.1, p.z, 0, Math.PI / 4, 0));
-      colliders.push({ type: "cyl", x: p.x, z: p.z, r: 1.1, yMin: -Infinity, yMax: baseY + pillarH + 2 });
-      spots.pumpkins.push(c.clone().addScaledVector(right, s * (R + 2.6)).addScaledVector(toCenter, 1.5).setY(-1)); // y<0 → giant pumpkin
+      parts.trim.push(placed(new THREE.BoxGeometry(2.6, 2.2, 2.6), p.x, baseY + 1.1, p.z, 0, gateYaw, 0));
+      parts.stone.push(placed(new THREE.BoxGeometry(2.1, pillarH, 2.1), p.x, baseY + pillarH * 0.5, p.z, 0, gateYaw, 0));
+      parts.trim.push(placed(new THREE.BoxGeometry(2.45, 0.65, 2.45), p.x, baseY + pillarH + 0.25, p.z, 0, gateYaw, 0));
+      parts.roof.push(placed(makeCurvedRoofGeometry(1.35, 4.4, 8), p.x, baseY + pillarH + 0.6, p.z));
+      addFinial(p.x, baseY + pillarH + 4.9, p.z, 0.55, s > 0 ? 0 : 1);
+      colliders.push({ type: "cyl", x: p.x, z: p.z, r: 1.45, yMin: -Infinity, yMax: baseY + pillarH + 4 });
+      spots.pumpkins.push(c.clone().addScaledVector(right, s * (R + 3.0)).addScaledVector(toCenter, 2.2).setY(-1));
     }
     const qR = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), right);
-    parts.trim.push(placedQ(new THREE.TorusGeometry(R, 0.6, 6, 18, Math.PI), c.clone().setY(baseY + pillarH), qR, new THREE.Vector3(1, 1.25, 1)));
-    parts.roof.push(placed(new THREE.ConeGeometry(0.7, 2.4, 4), c.x, baseY + pillarH + R * 1.25 + 1.0, c.z, 0, Math.PI / 4, 0));
+    // Pointed gothic gate arch + crest
+    parts.trim.push(placedQ(new THREE.TorusGeometry(R, 0.68, 8, 20, Math.PI), c.clone().setY(baseY + pillarH - 0.8), qR, new THREE.Vector3(1, 1.32, 1)));
+    parts.stone.push(placed(new THREE.BoxGeometry(R * 2 + 1.2, 2.1, 1.7), c.x, baseY + pillarH + R * 1.05, c.z, 0, gateYaw, 0));
+    for (let k = -2; k <= 2; k++) {
+      const mp = c.clone().addScaledVector(right, k * 1.55);
+      pushMerlon(merlonMatrices, mp.x, baseY + pillarH + R * 1.05 + 1.55, mp.z, gateYaw, 0.88, 0.88, 0.9);
+    }
+    // Wrought-iron portcullis teeth hanging in the top of the archway
+    for (let k = -2; k <= 2; k++) {
+      const ip = c.clone().addScaledVector(right, k * 1.1);
+      parts.iron.push(placed(new THREE.CylinderGeometry(0.06, 0.06, 2.6, 5), ip.x, baseY + pillarH + 1.2, ip.z));
+      parts.iron.push(placed(new THREE.ConeGeometry(0.11, 0.42, 4), ip.x, baseY + pillarH - 0.25, ip.z, Math.PI));
+    }
+    parts.iron.push(placed(new THREE.BoxGeometry(R * 1.7, 0.14, 0.14), c.x, baseY + pillarH + 0.7, c.z, 0, gateYaw, 0));
   }
 
-  // --- layout: keep + satellites + bridges + curtain walls + gate
-  const keep = addTower(site.x, site.z, rand(4.5, 6.3), rand(30, 44), { turrets: 3 });
-  const n = randInt(2, 4), a0 = rand(0, TAU);
+  // --- Castle layout: multi-tier keep + 3-4 satellite towers + galleries & bridges + curtain walls + gate
+  const keep = addTower(site.x, site.z, rand(4.8, 6.2), rand(32, 44), { isKeep: true, turrets: 3, balconies: 2 });
+  const n = randInt(3, 4), a0 = rand(0, TAU);
   const sats = [];
   for (let i = 0; i < n; i++) {
-    const a = a0 + (i / n) * TAU + rand(-0.3, 0.3), d = rand(15, 22);
-    sats.push(addTower(site.x + Math.sin(a) * d, site.z + Math.cos(a) * d, rand(2.3, 3.4), rand(16, 28)));
+    const a = a0 + (i / n) * TAU + rand(-0.26, 0.26), d = rand(15.5, 22);
+    const sh = rand(17, 29);
+    sats.push(addTower(site.x + Math.sin(a) * d, site.z + Math.cos(a) * d, rand(2.5, 3.5), sh, {
+      turrets: sh > 23 ? 2 : 0, balconies: sh > 24 ? 1 : 0,
+    }));
   }
-  for (const s of sats) addBridge(keep, s, baseY + Math.min(s.h - 3, keep.h * rand(0.45, 0.65)));
-  if (n >= 3) for (let i = 0; i < n; i++) addWall(sats[i], sats[(i + 1) % n]);
+  sats.forEach((s, idx) => {
+    const connY = baseY + Math.min(s.h - 4.2, keep.h * rand(0.46, 0.64));
+    addConnection(keep, s, connY, idx % 2 === 0); // alternate covered gothic galleries and open stone bridges
+  });
+  for (let i = 0; i < n; i++) addWall(sats[i], sats[(i + 1) % n]);
   addGate(keep);
 
-  const ca = rand(0, TAU), cd = keep.r * 1.22 + rand(6, 9);
+  const ca = rand(0, TAU), cd = keep.r * 1.28 + rand(6, 9);
   spots.candies.push(new THREE.Vector3(site.x + Math.sin(ca) * cd, keep.top + rand(4, 9), site.z + Math.cos(ca) * cd));
   spots.ghosts.push(new THREE.Vector3(site.x, keep.top + rand(4, 12), site.z));
 
@@ -606,12 +1018,14 @@ function buildCastle(site) {
   group.name = "castle";
   for (const key of Object.keys(parts)) {
     if (!parts[key].length) continue;
-    const mesh = new THREE.Mesh(mergeAndDispose(parts[key]), MAT.castle[key]);   // one draw call per material
-    mesh.castShadow = key !== "glow";
+    const merged = mergeAndDispose(parts[key]);
+    if (!merged) continue;
+    const mesh = new THREE.Mesh(merged, MAT.castle[key]);
+    mesh.castShadow = key !== "glow" && key !== "windowDark";
     mesh.receiveShadow = true;
     group.add(mesh);
   }
-  return { group, spots };
+  return { group: freezeStatic(group), spots };
 }
 
 /** Is (x,z) outside every castle footprint (plus margin)? */
@@ -622,9 +1036,106 @@ function randomGroundPoint(margin = 4, maxR = CONFIG.world.radius) {
   for (let tries = 0; tries < 60; tries++) {
     const a = rand(0, TAU), d = Math.sqrt(rng()) * maxR;
     const x = Math.sin(a) * d, z = Math.cos(a) * d;
-    if (freeOfCastles(x, z, margin) && Math.hypot(x, z - 40) > 14) return new THREE.Vector3(x, Terrain.heightAt(x, z), z);
+    if (freeOfCastles(x, z, margin) && Math.hypot(x, z - 40) > 16) return new THREE.Vector3(x, Terrain.heightAt(x, z), z);
   }
   return new THREE.Vector3(0, Terrain.heightAt(0, 0), 0);
+}
+
+/** Monumental fly-through gothic stone arches around castles and along the spawn valley. */
+function buildStoneArches() {
+  const parts = { stone: [], trim: [], iron: [] };
+  const candySpots = [];
+
+  const configs = [
+    // Hero fly-through arch right ahead of spawn leading toward Castle 0!
+    { x: 0, z: -18, yaw: 0.08, span: 19, height: 15.5 },
+  ];
+  // Place remaining arches around the castle approaches
+  for (let i = 0; i < CONFIG.arches.count - 1; i++) {
+    const site = Terrain.sites[(i + 1) % Terrain.sites.length];
+    const ang = Math.atan2(-site.x, -site.z) + rand(-0.65, 0.65);
+    const dist = site.inner + rand(18, 34);
+    const x = site.x + Math.sin(ang) * dist;
+    const z = site.z + Math.cos(ang) * dist;
+    if (!freeOfCastles(x, z, 8) || Math.hypot(x, z - 40) < 28) continue;
+    configs.push({ x, z, yaw: ang, span: rand(16, 21), height: rand(13.5, 17.5) });
+  }
+
+  for (const cfg of configs) {
+    const { x, z, yaw, span, height } = cfg;
+    const halfSpan = span * 0.5;
+    const baseY = Math.min(Terrain.heightAt(x - Math.cos(yaw) * halfSpan, z + Math.sin(yaw) * halfSpan),
+                           Terrain.heightAt(x + Math.cos(yaw) * halfSpan, z - Math.sin(yaw) * halfSpan)) - 2.2;
+    const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+    const pierH = height * 0.62;
+    const archRise = height * 0.58;
+
+    // Left & right stepped piers with buttresses + finials
+    for (const s of [-1, 1]) {
+      const px = x + right.x * s * halfSpan;
+      const pz = z + right.z * s * halfSpan;
+      parts.trim.push(placed(new THREE.BoxGeometry(3.8, 3.2, 4.0), px, baseY + 1.6, pz, 0, yaw, 0));
+      parts.stone.push(placed(new THREE.BoxGeometry(2.9, pierH, 3.2), px, baseY + pierH * 0.5, pz, 0, yaw, 0));
+      // Outer buttress rib on pier
+      const bx = px + right.x * s * 1.75, bz = pz + right.z * s * 1.75;
+      parts.trim.push(placed(new THREE.BoxGeometry(1.4, pierH * 0.72, 2.0), bx, baseY + pierH * 0.36, bz, 0, yaw, 0));
+      parts.trim.push(placed(new THREE.BoxGeometry(3.4, 0.8, 3.6), px, baseY + pierH + 0.3, pz, 0, yaw, 0));
+      // Pier pinnacle cap
+      parts.trim.push(placed(new THREE.ConeGeometry(1.3, 3.6, 4), px, baseY + pierH + 2.5, pz, 0, yaw + Math.PI / 4, 0));
+      parts.iron.push(placed(new THREE.CylinderGeometry(0.06, 0.1, 1.8, 5), px, baseY + pierH + 4.9, pz));
+      // Pier collider ONLY (center remains 100% open to fly through!)
+      colliders.push({ type: "cyl", x: px, z: pz, r: 2.0, yMin: -Infinity, yMax: baseY + pierH + 4.5 });
+    }
+
+    // Segmented gothic voussoir arch stones forming a pointed arch bridge across top
+    const segs = 13;
+    const archStart = baseY + pierH;
+    const qRight = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(1, 0, 0), right);
+    for (let i = 0; i < segs; i++) {
+      const t0 = i / segs, t1 = (i + 1) / segs, tm = (t0 + t1) * 0.5;
+      const archPt = (t) => {
+        const u = t * 2 - 1; // -1..1
+        const px = u * halfSpan;
+        // Pointed gothic arch profile (smoothly meets at sharp apex)
+        const py = archRise * (1 - Math.pow(Math.abs(u), 1.48));
+        return new THREE.Vector2(px, py);
+      };
+      const p0 = archPt(t0), p1 = archPt(t1), pm = archPt(tm);
+      const segLen = p0.distanceTo(p1) * 1.12;
+      const slope = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+      const isKey = i === Math.floor(segs / 2);
+      const blockH = isKey ? 2.5 : 1.75;
+      const blockD = isKey ? 3.2 : 2.6;
+      const bGeo = new THREE.BoxGeometry(segLen, blockH, blockD);
+      const localQ = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), slope);
+      const finalQ = qRight.clone().multiply(localQ);
+      const wp = new THREE.Vector3(x + right.x * pm.x, archStart + pm.y, z + right.z * pm.x);
+      (isKey ? parts.trim : parts.stone).push(placedQ(bGeo, wp, finalQ));
+    }
+    // Iron gothic finial atop keystone
+    const apexY = archStart + archRise + 1.3;
+    parts.iron.push(placed(new THREE.CylinderGeometry(0.06, 0.12, 3.2, 6), x, apexY + 1.6, z));
+    parts.iron.push(placed(new THREE.BoxGeometry(1.4, 0.12, 0.12), x, apexY + 2.3, z, 0, yaw, 0));
+
+    // Upper crown collider ONLY above the opening so witch flies freely underneath
+    const ax = x - right.x * (halfSpan - 1.2), az = z - right.z * (halfSpan - 1.2);
+    const bx = x + right.x * (halfSpan - 1.2), bz = z + right.z * (halfSpan - 1.2);
+    colliders.push({ type: "seg", ax, az, bx, bz, hw: 1.5, yMin: archStart + archRise * 0.65, yMax: apexY + 1.0 });
+
+    // Place a rewarding candy right inside the center of the arch opening!
+    candySpots.push(new THREE.Vector3(x, Math.max(Terrain.heightAt(x, z) + 6.5, baseY + pierH * 0.78), z));
+  }
+
+  const group = new THREE.Group();
+  group.name = "stone-arches";
+  for (const key of ["stone", "trim", "iron"]) {
+    const merged = mergeAndDispose(parts[key]);
+    if (!merged) continue;
+    const m = new THREE.Mesh(merged, MAT.castle[key]);
+    m.castShadow = true; m.receiveShadow = true;
+    group.add(m);
+  }
+  return { group: freezeStatic(group), candySpots };
 }
 
 function makeRockGeometry(type, offset) {
@@ -632,7 +1143,7 @@ function makeRockGeometry(type, offset) {
   const p = g.attributes.position, v = new THREE.Vector3();
   for (let i = 0; i < p.count; i++) {
     v.fromBufferAttribute(p, i);
-    const n = noise(v.x * 1.9 + offset, v.y * 1.7 + v.z * 1.3 - offset);   // deterministic per position → no cracks
+    const n = noise(v.x * 1.9 + offset, v.y * 1.7 + v.z * 1.3 - offset);
     if (type === "spire") { v.x *= 1 + n * 0.6; v.z *= 1 + n * 0.6; }
     else v.multiplyScalar(1 + n * 0.45);
     p.setXYZ(i, v.x, v.y, v.z);
@@ -641,16 +1152,121 @@ function makeRockGeometry(type, offset) {
   return g;
 }
 
+/** Hovering dark-fantasy rock islands around the castles (faceted underside + mossy cap + mini decor). */
+function buildFloatingIslands(treeGeoVariant, pumpkinGeos) {
+  const group = new THREE.Group();
+  group.name = "floating-islands";
+  const islands = [];
+
+  // Shared rock underside & top cap base geometries (scaled per island)
+  const underGeo = new THREE.ConeGeometry(1, 1.55, 10, 4);
+  underGeo.rotateX(Math.PI);
+  underGeo.translate(0, -0.77, 0);
+  const up = underGeo.attributes.position, uv = new THREE.Vector3();
+  for (let i = 0; i < up.count; i++) {
+    uv.fromBufferAttribute(up, i);
+    const n = noise(uv.x * 2.1 + 7.3, uv.z * 2.1 + uv.y * 1.4);
+    const rimMask = smoothstep(-uv.y, 0.05, 0.35);
+    uv.x *= 1 + n * 0.38 * rimMask;
+    uv.z *= 1 + n * 0.38 * rimMask;
+    up.setXYZ(i, uv.x, uv.y, uv.z);
+  }
+  underGeo.computeVertexNormals();
+
+  const capGeo = new THREE.CylinderGeometry(0.95, 1.04, 0.24, 14, 1);
+  capGeo.translate(0, 0.08, 0);
+  const cp = capGeo.attributes.position;
+  for (let i = 0; i < cp.count; i++) {
+    const x = cp.getX(i), y = cp.getY(i), z = cp.getZ(i);
+    if (y > 0.1) cp.setY(i, y + (1 - Math.min(1, Math.hypot(x, z))) * 0.22);
+  }
+  capGeo.computeVertexNormals();
+
+  const shardGeo = makeRockGeometry("boulder", 42.7);
+  const positions = [];
+  // Two atmospheric islands flanking Castle 0 in the starting panorama
+  const c0 = Terrain.sites[0];
+  positions.push(
+    { x: c0.x - 42, z: c0.z + 24, alt: 24, r: 6.2 },
+    { x: c0.x + 44, z: c0.z + 16, alt: 31, r: 7.4 },
+  );
+  // Distribute remaining floating islands around all castles
+  for (let i = 0; i < CONFIG.islands.count - 2; i++) {
+    const site = Terrain.sites[(i + 1) % Terrain.sites.length];
+    const a = rand(0, TAU), d = site.inner + rand(22, 48);
+    const x = site.x + Math.sin(a) * d, z = site.z + Math.cos(a) * d;
+    if (Math.hypot(x, z - 40) < 35) continue;
+    positions.push({ x, z, alt: rand(22, 44), r: rand(4.8, 8.2) });
+  }
+
+  positions.forEach((cfg, idx) => {
+    const baseY = Terrain.heightAt(cfg.x, cfg.z) + cfg.alt;
+    const root = new THREE.Group();
+    root.position.set(cfg.x, baseY, cfg.z);
+
+    const under = new THREE.Mesh(underGeo, MAT.castle.rockBase);
+    under.scale.set(cfg.r, cfg.r * rand(0.95, 1.35), cfg.r * rand(0.85, 1.15));
+    under.castShadow = true; under.receiveShadow = true;
+    root.add(under);
+
+    const cap = new THREE.Mesh(capGeo, MAT.islandTop);
+    cap.scale.set(cfg.r, cfg.r * 0.45, under.scale.z);
+    cap.receiveShadow = true;
+    root.add(cap);
+
+    // Orbiting rock crumbs suspended beneath
+    for (let k = 0; k < 3; k++) {
+      const a = (k / 3) * TAU + rand(0, 1);
+      const s = rand(0.55, 1.25);
+      const shard = new THREE.Mesh(shardGeo, MAT.rock);
+      shard.position.set(Math.cos(a) * cfg.r * rand(0.45, 0.9), -cfg.r * rand(0.9, 1.6), Math.sin(a) * cfg.r * rand(0.45, 0.9));
+      shard.rotation.set(rand(0, TAU), rand(0, TAU), rand(0, TAU));
+      shard.scale.setScalar(s);
+      root.add(shard);
+    }
+
+    // Mini top landmark: gnarled dead tree OR ruined obelisk + glowing pumpkin
+    if (idx % 2 === 0 && treeGeoVariant) {
+      const miniTree = new THREE.Mesh(treeGeoVariant, MAT.tree);
+      miniTree.scale.setScalar(rand(0.65, 0.95));
+      miniTree.position.set(rand(-1, 1), 0.35, rand(-1, 1));
+      miniTree.rotation.y = rand(0, TAU);
+      root.add(miniTree);
+    } else {
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(1.1, rand(3.5, 5.5), 1.1), MAT.castle.stone);
+      pillar.position.set(0, 2.2, 0);
+      pillar.rotation.set(rand(-0.08, 0.08), rand(0, TAU), rand(-0.08, 0.08));
+      root.add(pillar);
+    }
+    if (pumpkinGeos) {
+      const ps = rand(0.85, 1.3);
+      const pGrp = new THREE.Group();
+      pGrp.position.set(cfg.r * 0.35, 0.25 + 0.65 * ps, cfg.r * 0.25);
+      pGrp.scale.setScalar(ps);
+      pGrp.rotation.y = Math.atan2(-cfg.x, 40 - cfg.z);
+      pGrp.add(new THREE.Mesh(pumpkinGeos.body, MAT.pumpkin));
+      pGrp.add(new THREE.Mesh(pumpkinGeos.face, MAT.pumpkinFace));
+      pGrp.add(new THREE.Mesh(pumpkinGeos.stem, MAT.pumpkinStem));
+      root.add(pGrp);
+    }
+
+    group.add(root);
+    colliders.push({ type: "cyl", x: cfg.x, z: cfg.z, r: cfg.r * 1.02, yMin: baseY - cfg.r * 1.4, yMax: baseY + 2.0 });
+    islands.push({ root, baseY, phase: rand(0, TAU), speed: rand(0.45, 0.8), amp: rand(0.7, 1.35) });
+  });
+
+  return { group, islands };
+}
+
 function buildRocks() {
   const group = new THREE.Group();
   group.name = "rocks";
   const dummy = new THREE.Object3D();
-  // Boulders — 2 shape variants, instanced
   for (let v = 0; v < 2; v++) {
     const count = Math.floor(CONFIG.rocks.boulders / 2);
     const mesh = new THREE.InstancedMesh(makeRockGeometry("boulder", v * 17.3), MAT.rock, count);
     for (let i = 0; i < count; i++) {
-      const p = randomGroundPoint(-6), s = rand(0.8, 4.2);
+      const p = randomGroundPoint(-4), s = rand(0.9, 4.2);
       dummy.position.set(p.x, p.y - s * 0.25, p.z);
       dummy.rotation.set(rand(0, TAU), rand(0, TAU), rand(0, TAU));
       dummy.scale.set(s * rand(0.8, 1.5), s * rand(0.5, 1.0), s * rand(0.8, 1.5));
@@ -660,14 +1276,13 @@ function buildRocks() {
     mesh.computeBoundingSphere();
     group.add(mesh);
   }
-  // Jagged rock spires in clusters
   const spireMatrices = [];
   for (let c = 0; c < CONFIG.rocks.spireClusters; c++) {
     const center = randomGroundPoint(10);
     for (let k = randInt(2, 5); k > 0; k--) {
       const x = center.x + rand(-9, 9), z = center.z + rand(-9, 9);
       if (!freeOfCastles(x, z, 4)) continue;
-      const r = rand(1.2, 3.2), h = r * rand(3, 7);
+      const r = rand(1.2, 3.2), h = r * rand(3.2, 7.0);
       dummy.position.set(x, Terrain.heightAt(x, z) + h / 2 - 1, z);
       dummy.rotation.set(rand(-0.12, 0.12), rand(0, TAU), rand(-0.12, 0.12));
       dummy.scale.set(r, h, r);
@@ -680,28 +1295,54 @@ function buildRocks() {
   spires.castShadow = spires.receiveShadow = true;
   spires.computeBoundingSphere();
   group.add(spires);
-  return group;
+  return freezeStatic(group);
 }
 
-/** Gnarled leafless tree made of bent cylinder segments, merged into one geometry. */
+/** Gnarled crooked leafless tree built with smooth tapered TubeGeometry along 3D splines (3 branch levels). */
 function buildTreeGeometry() {
   const parts = [];
-  function grow(start, dir, len, r, depth) {
-    let p = start, d = dir.clone();
-    for (let k = 0; k < 2; k++) {                                   // two kinked sub-segments
-      d = d.clone().add(randVec(0.35)).normalize();
-      const end = p.clone().addScaledVector(d, len / 2);
-      parts.push(cylinderBetween(p, end, r * (1 - k * 0.2), r * (1 - (k + 1) * 0.2), 5, true));
-      p = end;
-    }
+
+  // Root flares gripping the ground
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * TAU + rand(-0.35, 0.35);
+    const rootCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(Math.cos(a) * 0.15, 0.9, Math.sin(a) * 0.15),
+      new THREE.Vector3(Math.cos(a) * 0.55, 0.2, Math.sin(a) * 0.55),
+      new THREE.Vector3(Math.cos(a) * 1.15, -0.45, Math.sin(a) * 1.15),
+    ]);
+    parts.push(taperedTube(rootCurve, 4, 0.22, 0.06, 5));
+  }
+
+  function grow(start, dir, len, rStart, depth) {
+    const p1 = start.clone().addScaledVector(dir, len * 0.35).add(randVec(len * 0.14));
+    const midDir = dir.clone().add(randVec(0.32)).normalize();
+    const p2 = p1.clone().addScaledVector(midDir, len * 0.38).add(randVec(len * 0.16));
+    const endDir = midDir.clone().add(randVec(0.38)).normalize();
+    if (depth === 0) endDir.y = Math.max(endDir.y, 0.15); // gnarled twig tips curl slightly upward
+    const p3 = p2.clone().addScaledVector(endDir, len * 0.35);
+
+    const curve = new THREE.CatmullRomCurve3([start, p1, p2, p3]);
+    const rEnd = depth === 0 ? 0.025 : rStart * 0.58;
+    const tSegs = depth === 2 ? 7 : depth === 1 ? 5 : 4;
+    const rSegs = depth === 2 ? 6 : 5;
+    parts.push(taperedTube(curve, tSegs, rStart, rEnd, rSegs, depth === 0));
+
     if (depth === 0) return;
-    for (let i = randInt(2, 3); i > 0; i--) {
-      const nd = d.clone().add(randVec(1.0));
-      nd.y = Math.max(nd.y, -0.15);
-      grow(p, nd.normalize(), len * rand(0.55, 0.75), r * 0.55, depth - 1);
+    const branches = depth === 2 ? randInt(3, 4) : randInt(2, 3);
+    for (let i = 0; i < branches; i++) {
+      const attachT = depth === 2 ? rand(0.62, 0.98) : rand(0.55, 0.98);
+      const origin = curve.getPointAt(attachT);
+      const a = (i / branches) * TAU + rand(-0.45, 0.45);
+      const spread = depth === 2 ? rand(0.45, 0.85) : rand(0.5, 0.95);
+      const nd = endDir.clone()
+        .add(new THREE.Vector3(Math.cos(a) * spread, rand(0.05, 0.45), Math.sin(a) * spread))
+        .normalize();
+      grow(origin, nd, len * rand(0.58, 0.76), lerp(rStart, rEnd, attachT) * 0.78, depth - 1);
     }
   }
-  grow(new THREE.Vector3(0, -0.5, 0), new THREE.Vector3(rand(-0.15, 0.15), 1, rand(-0.15, 0.15)).normalize(), rand(3.5, 5), 0.42, 3);
+
+  const trunkDir = new THREE.Vector3(rand(-0.14, 0.14), 1, rand(-0.14, 0.14)).normalize();
+  grow(new THREE.Vector3(0, -0.5, 0), trunkDir, rand(5.0, 6.4), 0.48, 2);
   return mergeAndDispose(parts);
 }
 
@@ -710,91 +1351,262 @@ function buildTrees() {
   group.name = "trees";
   const dummy = new THREE.Object3D();
   const { count, variants } = CONFIG.trees;
+  const variantGeos = [];
   for (let v = 0; v < variants; v++) {
     const n = Math.floor(count / variants);
-    const mesh = new THREE.InstancedMesh(buildTreeGeometry(), MAT.tree, n);
+    const geo = buildTreeGeometry();
+    variantGeos.push(geo);
+    const mesh = new THREE.InstancedMesh(geo, MAT.tree, n);
     for (let i = 0; i < n; i++) {
-      const p = randomGroundPoint(-2), s = rand(0.9, 1.9);
+      const p = randomGroundPoint(1), s = rand(0.95, 1.85);
       dummy.position.copy(p);
-      dummy.rotation.set(rand(-0.1, 0.1), rand(0, TAU), rand(-0.1, 0.1));
+      dummy.rotation.set(rand(-0.08, 0.08), rand(0, TAU), rand(-0.08, 0.08));
       dummy.scale.setScalar(s);
       dummy.updateMatrix(); mesh.setMatrixAt(i, dummy.matrix);
     }
     mesh.castShadow = true;
+    mesh.receiveShadow = true;
     mesh.computeBoundingSphere();
     group.add(mesh);
   }
-  return group;
+  return { group: freezeStatic(group), variantGeos };
 }
 
-/** Ribbed pumpkin body + carved glowing face projected onto its surface + stem. */
+/** Crooked tombstones & wrought-iron / wooden fences clustered at castle foothills (InstancedMesh). */
+function buildGraveyardDecor() {
+  const group = new THREE.Group();
+  group.name = "graveyard";
+  const dummy = new THREE.Object3D();
+
+  // Variant 1: Arched gothic headstone with beveled plinth
+  const archShape = new THREE.Shape();
+  archShape.moveTo(-0.42, 0);
+  archShape.lineTo(0.42, 0);
+  archShape.lineTo(0.42, 0.92);
+  archShape.quadraticCurveTo(0.42, 1.48, 0, 1.62);
+  archShape.quadraticCurveTo(-0.42, 1.48, -0.42, 0.92);
+  archShape.closePath();
+  const stoneSlab = new THREE.ExtrudeGeometry(archShape, { depth: 0.22, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.03, bevelSegments: 2 });
+  stoneSlab.translate(0, 0.2, -0.11);
+  const headstoneGeo = mergeAndDispose([
+    placed(new THREE.BoxGeometry(1.1, 0.24, 0.52), 0, 0.12, 0),
+    stoneSlab,
+  ]);
+
+  // Variant 2: Weathered gothic stone cross tombstone
+  const crossGeo = mergeAndDispose([
+    placed(new THREE.BoxGeometry(0.95, 0.26, 0.5), 0, 0.13, 0),
+    placed(new THREE.BoxGeometry(0.24, 1.75, 0.2), 0, 1.05, 0),
+    placed(new THREE.BoxGeometry(0.98, 0.22, 0.18), 0, 1.38, 0),
+  ]);
+
+  // Wrought-iron gothic fence section (3.2m span with stone end post + spearhead pickets)
+  const ironParts = [
+    placed(new THREE.BoxGeometry(3.2, 0.07, 0.07), 0, 0.38, 0),
+    placed(new THREE.BoxGeometry(3.2, 0.07, 0.07), 0, 1.48, 0),
+  ];
+  for (let i = -3; i <= 3; i++) {
+    const px = i * 0.44;
+    ironParts.push(placed(new THREE.CylinderGeometry(0.03, 0.03, 1.7, 5), px, 0.85, 0));
+    ironParts.push(placed(new THREE.ConeGeometry(0.075, 0.28, 4), px, 1.82, 0));
+  }
+  const ironFenceGeo = mergeAndDispose(ironParts);
+  const fencePostGeo = mergeAndDispose([
+    placed(new THREE.BoxGeometry(0.42, 2.05, 0.42), -1.6, 1.0, 0),
+    placed(new THREE.ConeGeometry(0.32, 0.5, 4), -1.6, 2.25, 0, 0, Math.PI / 4, 0),
+  ]);
+
+  // Crooked wooden cemetery fence section (3.2m span)
+  const woodParts = [
+    placed(new THREE.BoxGeometry(0.16, 1.55, 0.16), -1.5, 0.72, 0, 0, 0, 0.05),
+    placed(new THREE.BoxGeometry(0.16, 1.48, 0.16), 1.5, 0.68, 0, 0, 0, -0.06),
+    placed(new THREE.BoxGeometry(3.25, 0.13, 0.08), 0, 0.52, 0.06, 0, 0, 0.025),
+    placed(new THREE.BoxGeometry(3.25, 0.13, 0.08), 0, 1.15, 0.06, 0, 0, -0.03),
+  ];
+  for (let i = -2; i <= 2; i++) {
+    woodParts.push(placed(new THREE.BoxGeometry(0.12, 1.25 + (i % 2) * 0.12, 0.07), i * 0.58, 0.75, 0.02, 0, 0, (i % 2 ? 0.04 : -0.04)));
+  }
+  const woodFenceGeo = mergeAndDispose(woodParts);
+
+  const headMatrices = [], crossMatrices = [], ironMatrices = [], postMatrices = [], woodMatrices = [];
+
+  // Scatter graveyards & wrought-iron fences around castle foothills + foreground hillside
+  const clusters = [];
+  for (const site of Terrain.sites) {
+    const toCenter = Math.atan2(-site.x, -site.z);
+    for (const side of [-0.55, 0.55]) {
+      const a = toCenter + side + rand(-0.18, 0.18);
+      const d = site.inner + rand(7, 15);
+      clusters.push({ x: site.x + Math.sin(a) * d, z: site.z + Math.cos(a) * d, facing: a, iron: true });
+    }
+  }
+  // Foreground eerie cemetery ridge on left/right of spawn valley for strong composition
+  clusters.push(
+    { x: -16, z: -2, facing: 0.45, iron: true },
+    { x: 18, z: -8, facing: -0.5, iron: false },
+  );
+
+  for (const cl of clusters) {
+    // 7–11 crooked tombstones per graveyard cluster
+    const count = randInt(7, 11);
+    for (let i = 0; i < count; i++) {
+      const x = cl.x + rand(-9.5, 9.5), z = cl.z + rand(-9.5, 9.5);
+      if (!freeOfCastles(x, z, 2)) continue;
+      const s = rand(0.9, 1.5);
+      dummy.position.set(x, Terrain.heightAt(x, z) - 0.12, z);
+      dummy.rotation.set(rand(-0.22, 0.22), cl.facing + rand(-0.5, 0.5), rand(-0.24, 0.24));
+      dummy.scale.setScalar(s);
+      dummy.updateMatrix();
+      (rng() < 0.65 ? headMatrices : crossMatrices).push(dummy.matrix.clone());
+    }
+    // 4–6 angled fence sections bordering the graveyard
+    const segs = randInt(4, 6);
+    const tangent = new THREE.Vector3(Math.cos(cl.facing), 0, -Math.sin(cl.facing));
+    const normal = new THREE.Vector3(Math.sin(cl.facing), 0, Math.cos(cl.facing));
+    const startX = cl.x - tangent.x * (segs * 1.6) + normal.x * 6.5;
+    const startZ = cl.z - tangent.z * (segs * 1.6) + normal.z * 6.5;
+    for (let k = 0; k < segs; k++) {
+      const fx = startX + tangent.x * (k * 3.18);
+      const fz = startZ + tangent.z * (k * 3.18);
+      if (!freeOfCastles(fx, fz, 1)) continue;
+      const hL = Terrain.heightAt(fx - tangent.x * 1.5, fz - tangent.z * 1.5);
+      const hR = Terrain.heightAt(fx + tangent.x * 1.5, fz + tangent.z * 1.5);
+      const slope = Math.atan2(hR - hL, 3.0);
+      dummy.position.set(fx, (hL + hR) * 0.5 - 0.15, fz);
+      dummy.rotation.set(rand(-0.06, 0.06), cl.facing + rand(-0.05, 0.05), clamp(slope, -0.35, 0.35));
+      dummy.scale.setScalar(1.05);
+      dummy.updateMatrix();
+      if (cl.iron) {
+        ironMatrices.push(dummy.matrix.clone());
+        postMatrices.push(dummy.matrix.clone());
+      } else {
+        woodMatrices.push(dummy.matrix.clone());
+      }
+    }
+  }
+
+  const addInst = (geo, mat, list, cast = true) => {
+    if (!list.length) return;
+    const im = new THREE.InstancedMesh(geo, mat, list.length);
+    list.forEach((m, i) => im.setMatrixAt(i, m));
+    im.castShadow = cast; im.receiveShadow = true; im.computeBoundingSphere();
+    group.add(im);
+  };
+  addInst(headstoneGeo, MAT.tombstone, headMatrices);
+  addInst(crossGeo, MAT.tombstone, crossMatrices);
+  addInst(ironFenceGeo, MAT.castle.iron, ironMatrices, false);
+  addInst(fencePostGeo, MAT.castle.stone, postMatrices);
+  addInst(woodFenceGeo, MAT.fenceWood, woodMatrices);
+
+  return freezeStatic(group);
+}
+
+/** Ribbed smooth pumpkin + twisted curled TubeGeometry stem + dark grounded base + glowing carved face. */
 function buildPumpkinGeometries() {
-  const SQUASH = 0.8;
-  const deform = (v) => {                       // unit-sphere point → pumpkin surface
+  const SQUASH = 0.78;
+  const deform = (v) => {
     const lon = Math.atan2(v.x, v.z);
-    const rib = 1 - 0.1 * (1 - Math.pow(Math.abs(Math.cos(lon * 4)), 0.35));
-    const dent = Math.pow(Math.abs(v.y), 6) * 0.15 * Math.sign(v.y);
+    // 10 crisp sinusoidal meridian ribs
+    const rib = 1 - 0.105 * (0.5 - 0.5 * Math.cos(lon * 10));
+    const dent = Math.pow(Math.abs(v.y), 5) * 0.17 * Math.sign(v.y);
     return v.set(v.x * rib, (v.y - dent) * SQUASH, v.z * rib);
   };
-  const body = new THREE.SphereGeometry(1, 28, 18);
+  const body = new THREE.SphereGeometry(1, 32, 18);
   const p = body.attributes.position, v = new THREE.Vector3();
   for (let i = 0; i < p.count; i++) { deform(v.fromBufferAttribute(p, i)); p.setXYZ(i, v.x, v.y, v.z); }
   body.computeVertexNormals();
 
-  // Face shapes in unit-sphere space (front = +Z)
-  const tri = (cx, cy, w, h) => new THREE.Shape([new THREE.Vector2(cx - w, cy - h / 2), new THREE.Vector2(cx + w, cy - h / 2), new THREE.Vector2(cx, cy + h / 2)]);
+  // Sharp carved face shapes projected cleanly onto ribbed front (+Z)
+  const eyeL = new THREE.Shape([new THREE.Vector2(-0.46, 0.16), new THREE.Vector2(-0.16, 0.12), new THREE.Vector2(-0.3, 0.42)]);
+  const eyeR = new THREE.Shape([new THREE.Vector2(0.16, 0.12), new THREE.Vector2(0.46, 0.16), new THREE.Vector2(0.3, 0.42)]);
+  const nose = new THREE.Shape([new THREE.Vector2(-0.085, -0.02), new THREE.Vector2(0.085, -0.02), new THREE.Vector2(0, 0.14)]);
   const mouth = new THREE.Shape();
-  const top = (x) => -0.12 - 0.06 * (1 - (x / 0.5) ** 2), bot = (x) => -0.22 - 0.2 * (1 - (x / 0.5) ** 2);
-  mouth.moveTo(-0.5, top(-0.5));
-  for (const xt of [-0.2, 0.2]) {                          // upper teeth
-    mouth.lineTo(xt - 0.06, top(xt - 0.06)); mouth.lineTo(xt, top(xt) - 0.11); mouth.lineTo(xt + 0.06, top(xt + 0.06));
+  const top = (x) => -0.11 - 0.08 * (1 - (x / 0.54) ** 2);
+  const bot = (x) => -0.23 - 0.24 * (1 - (x / 0.54) ** 2);
+  mouth.moveTo(-0.54, top(-0.54) + 0.05);
+  for (const xt of [-0.24, 0.24]) {
+    mouth.lineTo(xt - 0.075, top(xt - 0.075));
+    mouth.lineTo(xt, top(xt) - 0.125);
+    mouth.lineTo(xt + 0.075, top(xt + 0.075));
   }
-  mouth.lineTo(0.5, top(0.5));
-  for (let x = 0.4; x >= 0.1; x -= 0.1) mouth.lineTo(x, bot(x));
-  mouth.lineTo(0.06, bot(0.06)); mouth.lineTo(0, bot(0) + 0.12); mouth.lineTo(-0.06, bot(-0.06));   // lower tooth
-  for (let x = -0.1; x >= -0.4; x -= 0.1) mouth.lineTo(x, bot(x));
+  mouth.lineTo(0.54, top(0.54) + 0.05);
+  mouth.lineTo(0.4, bot(0.4));
+  mouth.lineTo(0.22, bot(0.22));
+  mouth.lineTo(0.1, bot(0.1));
+  mouth.lineTo(0.06, bot(0.06));
+  mouth.lineTo(0, bot(0) + 0.13);
+  mouth.lineTo(-0.06, bot(-0.06));
+  mouth.lineTo(-0.22, bot(-0.22));
+  mouth.lineTo(-0.4, bot(-0.4));
   mouth.closePath();
-  const faceParts = [tri(-0.32, 0.28, 0.13, 0.22), tri(0.32, 0.28, 0.13, 0.22), tri(0, 0.07, 0.06, 0.11), mouth]
-    .map((s) => new THREE.ShapeGeometry(s, 6));
-  const face = mergeAndDispose(faceParts);
+
+  const face = mergeAndDispose([eyeL, eyeR, nose, mouth].map((s) => new THREE.ShapeGeometry(s, 6)));
   const fp = face.attributes.position;
   for (let i = 0; i < fp.count; i++) {
     const x = fp.getX(i), y = fp.getY(i);
-    deform(v.set(x, y, Math.sqrt(Math.max(0, 1 - x * x - y * y)))).multiplyScalar(1.02);
+    deform(v.set(x, y, Math.sqrt(Math.max(0, 1 - x * x - y * y)))).multiplyScalar(1.016);
     fp.setXYZ(i, v.x, v.y, v.z);
   }
   face.computeVertexNormals();
 
-  const stem = placed(new THREE.CylinderGeometry(0.07, 0.11, 0.38, 6), 0.03, 0.78, 0, 0, 0, 0.2);
-  return { body, face, stem };
+  // Twisted curled vine stem via taperedTube
+  const stemCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.56, 0),
+    new THREE.Vector3(0.04, 0.78, -0.02),
+    new THREE.Vector3(0.14, 0.96, 0.06),
+    new THREE.Vector3(0.26, 1.04, -0.04),
+    new THREE.Vector3(0.2, 0.95, -0.14),
+  ]);
+  const stem = taperedTube(stemCurve, 10, 0.14, 0.045, 6, true);
+
+  // Dark grounded base ring underneath pumpkin
+  const base = placed(new THREE.CylinderGeometry(0.76, 0.96, 0.18, 14), 0, -0.66, 0);
+
+  return { body, face, stem, base };
 }
 
-function buildPumpkins(extraSpots) {
-  const geos = buildPumpkinGeometries();
-  const spots = [...extraSpots];
-  while (spots.length < CONFIG.pumpkins.count) spots.push(randomGroundPoint(-8).setY(0));
+function buildPumpkins(extraSpots, geos) {
+  const spots = [
+    // Curated foreground glowing jack-o'-lanterns along spawn ridge
+    new THREE.Vector3(-10, 0, 14),
+    new THREE.Vector3(-12.5, 0, 10.5),
+    new THREE.Vector3(11.5, 0, 10),
+    new THREE.Vector3(-7.5, -1, -13), // giant pumpkin near foreground arch
+    new THREE.Vector3(8.5, 0, -14),
+    ...extraSpots,
+  ];
+  while (spots.length < CONFIG.pumpkins.count) spots.push(randomGroundPoint(-6).setY(0));
   const count = spots.length;
   const body = new THREE.InstancedMesh(geos.body, MAT.pumpkin, count);
   const face = new THREE.InstancedMesh(geos.face, MAT.pumpkinFace, count);
   const stem = new THREE.InstancedMesh(geos.stem, MAT.pumpkinStem, count);
+  const base = new THREE.InstancedMesh(geos.base, MAT.pumpkinBase, count);
   const dummy = new THREE.Object3D();
   spots.forEach((sp, i) => {
-    const s = sp.y < 0 ? rand(2.6, 3.6) : rand(0.7, 1.9);     // gate pumpkins are giants
+    const s = sp.y < 0 ? rand(2.3, 3.2) : rand(0.75, 1.85);
     const x = sp.x, z = sp.z;
-    dummy.position.set(x, Terrain.heightAt(x, z) + 0.6 * s, z);
-    dummy.rotation.set(0, Math.atan2(-x, 40 - z) + rand(-0.6, 0.6), 0);   // roughly face the spawn
+    dummy.position.set(x, Terrain.heightAt(x, z) + 0.64 * s, z);
+    dummy.rotation.set(rand(-0.07, 0.07), Math.atan2(-x, 40 - z) + rand(-0.5, 0.5), rand(-0.07, 0.07));
     dummy.scale.setScalar(s);
     dummy.updateMatrix();
-    body.setMatrixAt(i, dummy.matrix); face.setMatrixAt(i, dummy.matrix); stem.setMatrixAt(i, dummy.matrix);
+    body.setMatrixAt(i, dummy.matrix);
+    face.setMatrixAt(i, dummy.matrix);
+    stem.setMatrixAt(i, dummy.matrix);
+    base.setMatrixAt(i, dummy.matrix);
   });
   const group = new THREE.Group();
   group.name = "pumpkins";
-  for (const m of [body, face, stem]) { m.castShadow = m !== face; m.receiveShadow = true; m.computeBoundingSphere(); group.add(m); }
-  return group;
+  for (const m of [body, face, stem, base]) {
+    m.castShadow = m !== face && m !== base;
+    m.receiveShadow = true;
+    m.computeBoundingSphere();
+    group.add(m);
+  }
+  return freezeStatic(group);
 }
 
 /* =============================================================================
- * 8. WITCH — procedural character + flight controller
+ * 8. WITCH — detailed back silhouette, animated cloth/hair/scarf, curved broom & lantern
  * ===========================================================================*/
 class Witch {
   constructor() {
@@ -804,90 +1616,277 @@ class Witch {
     this.object.name = "witch";
     this.state = { yaw: 0, speed: 0, yawVel: 0, vy: 0, roll: 0, pitch: 0, throttle: 0 };
     this.forward = new THREE.Vector3(0, 0, -1);
+    this.clothMeshes = [];                    // cached low-vert cloth ribbons (≤ 100 verts each)
     this._build();
+  }
+
+  _registerCloth(mesh, height, ampScale, phaseOffset, swayX = 0.04) {
+    this.clothMeshes.push({
+      mesh,
+      base: Float32Array.from(mesh.geometry.attributes.position.array),
+      height,
+      ampScale,
+      phaseOffset,
+      swayX,
+    });
   }
 
   _build() {
     const W = MAT.witch, rig = this.rig;
     const add = (geo, mat, parent = rig) => { const m = new THREE.Mesh(geo, mat); parent.add(m); return m; };
 
-    // --- Broom (forward = -Z)
-    add(placed(new THREE.CylinderGeometry(0.055, 0.07, 3.4, 8), 0, 0, -0.3, Math.PI / 2), W.wood);
-    add(placed(new THREE.TorusGeometry(0.1, 0.035, 6, 14), 0, 0, 1.38), W.band);
-    add(placed(new THREE.ConeGeometry(0.4, 1.25, 14, 1, true), 0, 0, 2.0, -Math.PI / 2), W.straw);
-    const bristles = [];
-    for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * TAU;
-      bristles.push(cylinderBetween(new THREE.Vector3(0, 0, 1.45),
-        new THREE.Vector3(Math.cos(a) * rand(0.3, 0.5), Math.sin(a) * rand(0.3, 0.5), rand(2.55, 2.85)), 0.03, 0.012, 3));
+    // --- Slightly curved wooden broomstick (TubeGeometry along 3D curve, forward = -Z)
+    const broomCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0.04, 1.52),
+      new THREE.Vector3(0, -0.02, 0.55),
+      new THREE.Vector3(0, -0.03, -0.35),
+      new THREE.Vector3(0, 0.05, -1.25),
+      new THREE.Vector3(0, 0.24, -2.02),
+    ]);
+    add(taperedTube(broomCurve, 18, 0.072, 0.048, 8, true), W.wood);
+
+    // Metallic clamp ring / collar (хомут) + leather binding at broom neck
+    const clampParts = [
+      placed(new THREE.CylinderGeometry(0.105, 0.115, 0.18, 14), 0, 0.04, 1.38, Math.PI / 2),
+      placed(new THREE.TorusGeometry(0.115, 0.022, 6, 16), 0, 0.04, 1.3),
+      placed(new THREE.TorusGeometry(0.125, 0.024, 6, 16), 0, 0.04, 1.46),
+    ];
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * TAU;
+      clampParts.push(placed(new THREE.SphereGeometry(0.02, 6, 4), Math.cos(a) * 0.118, 0.04 + Math.sin(a) * 0.118, 1.38));
     }
-    add(mergeAndDispose(bristles), W.straw);
+    add(mergeAndDispose(clampParts), W.metal);
+    add(placed(new THREE.TorusGeometry(0.132, 0.026, 6, 14), 0, 0.04, 1.58), W.band);
 
-    // --- Body: robe, skirt, collar
-    add(placed(new THREE.ConeGeometry(0.5, 1.35, 14), 0, 0.62, 0.15), W.robe);
-    add(placed(new THREE.ConeGeometry(0.78, 0.75, 16, 1, true), 0, 0.12, 0.15), W.robe).material = W.cape;
-    add(placed(new THREE.TorusGeometry(0.17, 0.06, 6, 14), 0, 1.24, 0.12, Math.PI / 2), W.band);
-
-    // --- Head
-    add(placed(new THREE.SphereGeometry(0.27, 18, 14), 0, 1.5, 0.1), W.skin);
-    add(placed(new THREE.ConeGeometry(0.055, 0.24, 6), 0, 1.45, -0.24, -Math.PI / 2 - 0.35), W.skin);   // hooked nose
-    for (const s of [-1, 1]) add(placed(new THREE.SphereGeometry(0.035, 8, 6), s * 0.095, 1.56, -0.165), W.eye);
-    const hair = [];
-    for (let i = 0; i < 7; i++) {
-      const x = (i / 6 - 0.5) * 0.46;
-      hair.push(placed(new THREE.ConeGeometry(0.07, rand(0.55, 0.8), 5), x, 1.2, 0.3 - Math.abs(x) * 0.3, Math.PI + 0.25, 0, x * 0.4));
+    // Volumetric broom bristle bundle with jagged uneven outer edge
+    const bundlePts = [
+      new THREE.Vector2(0.09, 0),
+      new THREE.Vector2(0.24, 0.22),
+      new THREE.Vector2(0.39, 0.62),
+      new THREE.Vector2(0.47, 1.05),
+      new THREE.Vector2(0.44, 1.24),
+    ];
+    const coreGeo = new THREE.LatheGeometry(bundlePts, 20);
+    const bcp = coreGeo.attributes.position;
+    for (let i = 0; i < bcp.count; i++) {
+      const x = bcp.getX(i), y = bcp.getY(i), z = bcp.getZ(i);
+      const a = Math.atan2(x, z);
+      if (y > 0.85) {
+        const jag = (Math.sin(a * 9) * 0.08 + Math.cos(a * 15) * 0.05) * smoothstep(y, 0.85, 1.24);
+        bcp.setY(i, y + jag);
+      }
+      const fl = 1 + 0.08 * Math.sin(a * 11) * smoothstep(y, 0.1, 1.2);
+      bcp.setX(i, x * fl);
+      bcp.setZ(i, z * fl);
     }
-    add(mergeAndDispose(hair), W.hair);
+    coreGeo.computeVertexNormals();
+    add(placed(coreGeo, 0, 0.04, 1.46, Math.PI / 2), W.straw);
 
-    // --- Hat with a bent tip (nested pivots)
-    const hat = new THREE.Group(); hat.position.set(0, 1.68, 0.12); hat.rotation.x = 0.12; rig.add(hat);
-    add(new THREE.CylinderGeometry(0.62, 0.62, 0.035, 24), W.hat, hat);
-    add(placed(new THREE.CylinderGeometry(0.3, 0.31, 0.12, 18), 0, 0.08, 0), W.band, hat);
-    add(placed(new THREE.BoxGeometry(0.13, 0.1, 0.02), 0, 0.08, -0.31), W.gold, hat);
-    add(placed(new THREE.CylinderGeometry(0.2, 0.3, 0.45, 16), 0, 0.25, 0), W.hat, hat);
-    const h2 = new THREE.Group(); h2.position.y = 0.47; h2.rotation.x = 0.35; hat.add(h2);
-    add(placed(new THREE.CylinderGeometry(0.1, 0.2, 0.4, 14), 0, 0.2, 0), W.hat, h2);
-    const h3 = new THREE.Group(); h3.position.y = 0.4; h3.rotation.x = 0.55; h2.add(h3);
-    add(placed(new THREE.ConeGeometry(0.1, 0.35, 12), 0, 0.175, 0), W.hat, h3);
+    // 26 individual curved splayed twigs giving lush broom silhouette
+    const twigs = [];
+    for (let i = 0; i < 26; i++) {
+      const a = (i / 26) * TAU + (i % 2) * 0.07;
+      const ring = i % 3 === 0 ? 0.56 : i % 3 === 1 ? 0.44 : 0.3;
+      const len = 1.15 + ((i * 37) % 10) * 0.042;
+      const bend = 0.09 * Math.sin(i * 1.9);
+      const tc = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(Math.cos(a) * 0.06, 0.04 + Math.sin(a) * 0.06, 1.46),
+        new THREE.Vector3(Math.cos(a) * ring * 0.65, 0.04 + Math.sin(a) * ring * 0.65 + bend, 1.46 + len * 0.5),
+        new THREE.Vector3(Math.cos(a) * ring, 0.04 + Math.sin(a) * ring + bend * 1.5, 1.46 + len),
+      ]);
+      twigs.push(taperedTube(tc, 4, 0.026, 0.008, 4));
+    }
+    add(mergeAndDispose(twigs), W.straw);
 
-    // --- Arms (sleeves) holding the broom, legs with pointy boots
+    // --- Body: sculpted flared gothic robe, waist belt & skirt
+    const robePts = [
+      new THREE.Vector2(0.76, -0.18),
+      new THREE.Vector2(0.56, 0.14),
+      new THREE.Vector2(0.32, 0.58),
+      new THREE.Vector2(0.24, 0.86),
+      new THREE.Vector2(0.33, 1.18),
+      new THREE.Vector2(0.17, 1.28),
+    ];
+    add(placed(new THREE.LatheGeometry(robePts, 16), 0, 0, 0.14), W.robe);
+    add(placed(new THREE.TorusGeometry(0.255, 0.035, 6, 16), 0, 0.84, 0.14, Math.PI / 2), W.band);
+    add(placed(new THREE.BoxGeometry(0.1, 0.09, 0.04), 0, 0.84, -0.12), W.gold);
+
+    // --- Head + glowing eyes + animated flowing hair ribbons
+    add(placed(new THREE.SphereGeometry(0.26, 18, 14), 0, 1.5, 0.1), W.skin);
+    add(placed(new THREE.ConeGeometry(0.052, 0.23, 6), 0, 1.45, -0.22, -Math.PI / 2 - 0.35), W.skin);
+    for (const s of [-1, 1]) add(placed(new THREE.SphereGeometry(0.034, 8, 6), s * 0.092, 1.56, -0.155), W.eye);
+
+    // Animated hair locks streaming back from beneath the hat (3 light ribbons, 72 verts total)
+    this.hairPivot = new THREE.Group();
+    this.hairPivot.position.set(0, 1.56, 0.28);
+    rig.add(this.hairPivot);
+    [-0.17, 0, 0.17].forEach((ox, idx) => {
+      const hGeo = new THREE.PlaneGeometry(0.18, 0.82, 2, 7);
+      hGeo.translate(0, -0.41, 0);
+      const hp = hGeo.attributes.position;
+      for (let i = 0; i < hp.count; i++) {
+        const t = -hp.getY(i) / 0.82;
+        hp.setX(i, hp.getX(i) * (1 - t * 0.72)); // taper to sharp hair tip
+      }
+      hGeo.computeVertexNormals();
+      const hm = add(hGeo, W.hair, this.hairPivot);
+      hm.position.set(ox, -0.02, -Math.abs(ox) * 0.25);
+      hm.rotation.z = -ox * 0.55;
+      this._registerCloth(hm, 0.82, 0.75, idx * 1.45, 0.05);
+    });
+
+    // --- Slightly crumpled wide-brim gothic witch hat (LatheGeometry + organic curved brim & bent tip)
+    const hat = new THREE.Group();
+    hat.position.set(0, 1.66, 0.12);
+    hat.rotation.x = 0.1;
+    rig.add(hat);
+
+    // Wide undulating curved brim
+    const brimPts = [
+      new THREE.Vector2(0.25, 0.03),
+      new THREE.Vector2(0.42, 0.045),
+      new THREE.Vector2(0.6, 0.015),
+      new THREE.Vector2(0.74, -0.045),
+      new THREE.Vector2(0.72, -0.07),
+      new THREE.Vector2(0.44, 0.01),
+      new THREE.Vector2(0.25, 0.0),
+    ];
+    const brimGeo = new THREE.LatheGeometry(brimPts, 28);
+    const bp = brimGeo.attributes.position;
+    for (let i = 0; i < bp.count; i++) {
+      const x = bp.getX(i), y = bp.getY(i), z = bp.getZ(i);
+      const r = Math.hypot(x, z), a = Math.atan2(x, z);
+      const outer = smoothstep(r, 0.28, 0.74);
+      // Graceful curved witch-hat brim wave: lifted at sides, dipped slightly front/back
+      const wave = (-Math.cos(a * 2) * 0.065 + Math.sin(a * 3 + 0.5) * 0.025) * outer;
+      bp.setY(i, y + wave);
+    }
+    brimGeo.computeVertexNormals();
+    add(brimGeo, W.hat, hat);
+
+    // Crumpled organically bent conical crown (LatheGeometry deformed along curved spine)
+    const crownPts = [];
+    for (let i = 0; i <= 12; i++) {
+      const t = i / 12;
+      const rad = Math.max(0.015, 0.305 * Math.pow(1 - t, 1.15) * (1 + 0.07 * Math.sin(t * Math.PI * 3.5)));
+      crownPts.push(new THREE.Vector2(rad, t * 1.18));
+    }
+    const crownGeo = new THREE.LatheGeometry(crownPts, 18);
+    const crp = crownGeo.attributes.position;
+    for (let i = 0; i < crp.count; i++) {
+      const x = crp.getX(i), y = crp.getY(i), z = crp.getZ(i);
+      const t = clamp(y / 1.18, 0, 1);
+      const bendZ = Math.pow(t, 2.1) * 0.48;
+      const bendX = Math.pow(t, 2.2) * 0.14;
+      const droopY = -Math.pow(t, 3.0) * 0.18;
+      const crumple = Math.sin(y * 9.0 + Math.atan2(x, z) * 2.0) * 0.018 * t * (1 - t);
+      crp.setXYZ(i, x + bendX + crumple, y + droopY, z + bendZ + crumple);
+    }
+    crownGeo.computeVertexNormals();
+    add(crownGeo, W.hat, hat);
+
+    // Ribbon hatband & open metallic gold buckle
+    add(placed(new THREE.CylinderGeometry(0.285, 0.312, 0.13, 20), 0, 0.095, 0), W.band, hat);
+    const buckle = mergeAndDispose([
+      placed(new THREE.BoxGeometry(0.15, 0.025, 0.026), 0, 0.145, -0.302),
+      placed(new THREE.BoxGeometry(0.15, 0.025, 0.026), 0, 0.045, -0.31),
+      placed(new THREE.BoxGeometry(0.026, 0.125, 0.026), -0.062, 0.095, -0.306),
+      placed(new THREE.BoxGeometry(0.026, 0.125, 0.026), 0.062, 0.095, -0.306),
+    ]);
+    add(buckle, W.gold, hat);
+
+    // --- Arms (puffed sleeves) holding curved broomstick, legs with pointed boots
     for (const s of [-1, 1]) {
-      const sh = new THREE.Vector3(s * 0.26, 1.15, 0.1), el = new THREE.Vector3(s * 0.33, 0.66, -0.25), hd = new THREE.Vector3(s * 0.1, 0.12, -0.75);
-      add(cylinderBetween(sh, el, 0.09, 0.08), W.robe);
-      add(cylinderBetween(el, hd, 0.08, 0.06), W.robe);
-      add(placed(new THREE.SphereGeometry(0.07, 8, 6), hd.x, hd.y, hd.z), W.skin);
-      const hip = new THREE.Vector3(s * 0.18, 0.15, 0.05), knee = new THREE.Vector3(s * 0.3, -0.1, -0.45), foot = new THREE.Vector3(s * 0.22, -0.45, -0.35);
+      const sh = new THREE.Vector3(s * 0.27, 1.15, 0.1);
+      const el = new THREE.Vector3(s * 0.34, 0.66, -0.25);
+      const hd = new THREE.Vector3(s * 0.09, 0.1, -0.78);
+      add(placed(new THREE.SphereGeometry(0.125, 10, 8), sh.x, sh.y, sh.z), W.robe);
+      add(cylinderBetween(sh, el, 0.095, 0.08), W.robe);
+      add(cylinderBetween(el, hd, 0.08, 0.058), W.robe);
+      add(placed(new THREE.SphereGeometry(0.068, 8, 6), hd.x, hd.y, hd.z), W.skin);
+      const hip = new THREE.Vector3(s * 0.18, 0.15, 0.05);
+      const knee = new THREE.Vector3(s * 0.3, -0.1, -0.45);
+      const foot = new THREE.Vector3(s * 0.22, -0.44, -0.35);
       add(cylinderBetween(hip, knee, 0.08, 0.065), W.stocking);
-      add(cylinderBetween(knee, foot, 0.065, 0.055), W.stocking);
-      add(placed(new THREE.ConeGeometry(0.075, 0.34, 7), foot.x, foot.y, foot.z - 0.12, -Math.PI / 2 + 0.25), W.boot);
+      add(cylinderBetween(knee, foot, 0.065, 0.054), W.stocking);
+      add(placed(new THREE.ConeGeometry(0.075, 0.36, 8), foot.x, foot.y, foot.z - 0.13, -Math.PI / 2 + 0.25), W.boot);
     }
 
-    // --- Cape (animated vertices)
-    this.capePivot = new THREE.Group(); this.capePivot.position.set(0, 1.25, 0.32); rig.add(this.capePivot);
-    const capeGeo = new THREE.PlaneGeometry(0.95, 1.5, 6, 10); capeGeo.translate(0, -0.75, 0);
+    // --- Flowing Cape (70 vertices, cached base coords)
+    this.capePivot = new THREE.Group();
+    this.capePivot.position.set(0, 1.24, 0.31);
+    rig.add(this.capePivot);
+    const capeGeo = new THREE.PlaneGeometry(0.98, 1.56, 6, 9);
+    capeGeo.translate(0, -0.78, 0);
     const cp = capeGeo.attributes.position;
-    for (let i = 0; i < cp.count; i++) cp.setX(i, cp.getX(i) * (0.5 + 0.6 * (-cp.getY(i) / 1.5)));   // taper: narrow shoulders → wide hem
-    this.cape = add(capeGeo, W.cape, this.capePivot);
-    this.capeBase = Float32Array.from(capeGeo.attributes.position.array);
-
-    // --- Lantern on the broom nose + warm point light
-    this.lantern = new THREE.Group(); this.lantern.position.set(0, -0.03, -1.95); rig.add(this.lantern);
-    add(placed(new THREE.CylinderGeometry(0.015, 0.015, 0.25, 4), 0, -0.12, 0), W.metal, this.lantern);
-    add(placed(new THREE.ConeGeometry(0.15, 0.12, 6), 0, -0.2, 0), W.metal, this.lantern);
-    add(placed(new THREE.CylinderGeometry(0.13, 0.13, 0.03, 6), 0, -0.52, 0), W.metal, this.lantern);
-    for (let i = 0; i < 4; i++) {
-      const a = (i / 4) * TAU + Math.PI / 4;
-      add(placed(new THREE.CylinderGeometry(0.012, 0.012, 0.3, 3), Math.cos(a) * 0.11, -0.37, Math.sin(a) * 0.11), W.metal, this.lantern);
+    for (let i = 0; i < cp.count; i++) {
+      const t = -cp.getY(i) / 1.56;
+      cp.setX(i, cp.getX(i) * (0.48 + 0.68 * t)); // narrow shoulders → wide fluttering hem
     }
-    add(placed(new THREE.SphereGeometry(0.085, 12, 10), 0, -0.37, 0), W.lanternGlow, this.lantern);
-    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture, color: 0xffa040, transparent: true,
-      opacity: 0.8, depthWrite: false, blending: THREE.AdditiveBlending }));
-    halo.position.y = -0.37; halo.scale.setScalar(1.3); this.lantern.add(halo);
-    this.light = new THREE.PointLight(0xffa64d, 110, 70, 2);
-    this.light.position.set(0, -0.37, -0.1);
+    capeGeo.computeVertexNormals();
+    this.cape = add(capeGeo, W.cape, this.capePivot);
+    this._registerCloth(this.cape, 1.56, 1.0, 0, 0.03);
+
+    // --- Burnt-orange Scarf (wrapped collar + 2 fluttering animated ribbon tails, 36 verts each)
+    add(placed(new THREE.TorusGeometry(0.205, 0.062, 8, 18), 0, 1.25, 0.12, Math.PI / 2 + 0.08), W.scarf);
+    this.scarfPivot = new THREE.Group();
+    this.scarfPivot.position.set(0, 1.24, 0.33);
+    rig.add(this.scarfPivot);
+    [
+      { x: -0.09, len: 1.38, w: 0.16, phase: 0.6 },
+      { x: 0.1, len: 1.08, w: 0.14, phase: 2.3 },
+    ].forEach((cfg) => {
+      const sg = new THREE.PlaneGeometry(cfg.w, cfg.len, 2, 11);
+      sg.translate(0, -cfg.len * 0.5, 0);
+      const sp = sg.attributes.position;
+      for (let i = 0; i < sp.count; i++) {
+        const t = -sp.getY(i) / cfg.len;
+        sp.setX(i, sp.getX(i) * (0.85 + 0.35 * t));
+      }
+      sg.computeVertexNormals();
+      const sm = add(sg, W.scarf, this.scarfPivot);
+      sm.position.set(cfg.x, 0, 0.04);
+      this._registerCloth(sm, cfg.len, 1.25, cfg.phase, 0.08);
+    });
+
+    // --- Forged Hanging Lantern on upturned broom nose + warm short-range PointLight
+    this.lantern = new THREE.Group();
+    this.lantern.position.set(0, 0.22, -2.02);
+    rig.add(this.lantern);
+
+    const hookCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0.02, 0.04),
+      new THREE.Vector3(0, 0.06, -0.08),
+      new THREE.Vector3(0, -0.06, -0.1),
+      new THREE.Vector3(0, -0.17, 0),
+    ]);
+    const cageParts = [
+      taperedTube(hookCurve, 8, 0.016, 0.014, 5),
+      placed(new THREE.TorusGeometry(0.045, 0.012, 5, 10), 0, -0.2, 0),
+      placed(new THREE.ConeGeometry(0.18, 0.14, 6), 0, -0.29, 0),            // forged top cap
+      placed(new THREE.CylinderGeometry(0.16, 0.14, 0.03, 6), 0, -0.36, 0),
+      placed(new THREE.CylinderGeometry(0.13, 0.15, 0.04, 6), 0, -0.66, 0),  // forged base dish
+      placed(new THREE.ConeGeometry(0.09, 0.09, 6), 0, -0.72, 0, Math.PI),   // lower finial drop
+    ];
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * TAU;
+      cageParts.push(placed(new THREE.CylinderGeometry(0.012, 0.012, 0.31, 4), Math.cos(a) * 0.125, -0.51, Math.sin(a) * 0.125));
+    }
+    add(mergeAndDispose(cageParts), W.metal, this.lantern);
+
+    // Teardrop glowing candle flame inside the forged cage
+    const flame = add(placed(new THREE.SphereGeometry(0.082, 12, 10), 0, -0.51, 0, 0, 0, 0, 0.85, 1.25, 0.85), W.lanternGlow, this.lantern);
+    flame.castShadow = false;
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTexture, color: 0xffa442, transparent: true,
+      opacity: 0.82, depthWrite: false, blending: THREE.AdditiveBlending,
+    }));
+    halo.position.y = -0.51; halo.scale.setScalar(1.45); this.lantern.add(halo);
+    this.light = new THREE.PointLight(0xffaa4c, 130, 62, 2);
+    this.light.position.set(0, -0.51, -0.08);
     this.lantern.add(this.light);
 
-    rig.traverse((o) => { if (o.isMesh) o.castShadow = true; });
+    rig.traverse((o) => { if (o.isMesh && o !== flame) o.castShadow = true; });
   }
 
   update(dt, input, t) {
@@ -933,27 +1932,41 @@ class Witch {
     this.rig.position.y = Math.sin(t * 2.1) * 0.12;
     this.rig.position.x = Math.sin(t * 1.3) * 0.04;
 
-    this._animateCape(t, speedN);
-    this.lantern.rotation.z = -s.roll * 0.7 + Math.sin(t * 3.1) * 0.06;
-    this.lantern.rotation.x = s.throttle * 0.25 + speedN * 0.2;
-    this.light.intensity = 110 * (0.88 + 0.07 * Math.sin(t * 13.7) + 0.05 * Math.sin(t * 23.3));
+    this._animateCloth(t, speedN);
+
+    // Physical lantern pendulum swing reacting to turns, acceleration & gentle breeze
+    this.lantern.rotation.z = -s.roll * 0.82 + Math.sin(t * 3.1) * 0.07;
+    this.lantern.rotation.x = s.throttle * 0.28 + speedN * 0.24 + Math.cos(t * 2.4) * 0.04;
+    this.light.intensity = 130 * (0.88 + 0.07 * Math.sin(t * 13.7) + 0.05 * Math.sin(t * 23.3));
   }
 
-  _animateCape(t, speedN) {
-    this.capePivot.rotation.x = -(0.15 + speedN * 1.05 + Math.max(0, this.state.vy) * 0.02);
-    const pos = this.cape.geometry.attributes.position, b = this.capeBase;
-    const amp = 0.05 + speedN * 0.1, freq = 6 + speedN * 8;
-    for (let i = 0; i < pos.count; i++) {
-      const x = b[i * 3], y = b[i * 3 + 1], k = -y / 1.5;          // 0 at shoulders → 1 at hem
-      pos.setZ(i, (Math.sin(y * 4 + t * freq) * amp + Math.sin(x * 5 + t * freq * 0.7) * amp * 0.4) * k);
+  _animateCloth(t, speedN) {
+    const lift = 0.16 + speedN * 1.05 + Math.max(0, this.state.vy) * 0.02;
+    this.capePivot.rotation.x = -lift;
+    this.scarfPivot.rotation.x = -(lift * 1.15 + 0.08);
+    this.hairPivot.rotation.x = -(0.12 + speedN * 0.72);
+    const freq = 5.8 + speedN * 8.5;
+    const bankSway = -this.state.roll * 0.28;
+
+    for (const item of this.clothMeshes) {
+      const pos = item.mesh.geometry.attributes.position, b = item.base;
+      const amp = (0.045 + speedN * 0.095) * item.ampScale;
+      for (let i = 0; i < pos.count; i++) {
+        const x0 = b[i * 3], y0 = b[i * 3 + 1], z0 = b[i * 3 + 2];
+        const k = clamp(-y0 / item.height, 0, 1); // 0 at attachment → 1 at trailing hem
+        const waveZ = (Math.sin(y0 * 4.5 + t * freq + item.phaseOffset) * amp
+          + Math.sin(x0 * 5.2 + t * freq * 0.72 + item.phaseOffset) * amp * 0.35) * k;
+        const waveX = (Math.cos(y0 * 3.4 + t * freq * 0.8 + item.phaseOffset) * item.swayX + bankSway) * k * k;
+        pos.setXYZ(i, x0 + waveX, y0, z0 + waveZ);
+      }
+      pos.needsUpdate = true;
+      item.mesh.geometry.computeVertexNormals();
     }
-    pos.needsUpdate = true;
-    this.cape.geometry.computeVertexNormals();
   }
 }
 
 /* =============================================================================
- * 9. COLLECTIBLES (candies), GHOSTS, FX
+ * 9. COLLECTIBLES (3 distinct candy types), FLOWING GHOSTS, FX
  * ===========================================================================*/
 function pointIsClear(p, minDist = 4) {
   return colliders.every((c) => {
@@ -965,93 +1978,254 @@ function pointIsClear(p, minDist = 4) {
   });
 }
 
-function buildCandies(castleSpots) {
+function makeCandyGeometries(pumpkinGeos) {
+  // Type 0: Intertwined Spiral Swirl Lollipop on a glossy white stick
+  const makeSpiralCoil = (phaseOffset) => {
+    const pts = [];
+    const steps = 42;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const angle = t * TAU * 2.75 + phaseOffset;
+      const r = 0.04 + t * 0.76;
+      pts.push(new THREE.Vector3(Math.cos(angle) * r, 0.55 + Math.sin(angle) * r, Math.sin(t * Math.PI) * 0.04));
+    }
+    return taperedTube(new THREE.CatmullRomCurve3(pts), 42, 0.095, 0.105, 6, true);
+  };
+  const lollipopA = makeSpiralCoil(0);
+  const lollipopB = makeSpiralCoil(Math.PI);
+  const lollipopStick = placed(new THREE.CylinderGeometry(0.052, 0.052, 1.45, 8), 0, -0.58, 0);
+  const lollipopBow = placed(new THREE.TorusGeometry(0.11, 0.036, 6, 12), 0, -0.22, 0);
+
+  // Type 1: Sculpted Wrapped Candy with ribbed oval body + pleated twisted tails ("хвостики")
+  const wrapBody = new THREE.SphereGeometry(0.6, 22, 14);
+  const wp = wrapBody.attributes.position, wv = new THREE.Vector3();
+  for (let i = 0; i < wp.count; i++) {
+    wv.fromBufferAttribute(wp, i);
+    const a = Math.atan2(wv.y, wv.z);
+    const ridge = 1 + 0.055 * Math.sin(a * 8 + wv.x * 4);
+    wp.setXYZ(i, wv.x * 1.28, wv.y * 0.84 * ridge, wv.z * 0.84 * ridge);
+  }
+  wrapBody.computeVertexNormals();
+  const wrapBand = placed(new THREE.TorusGeometry(0.51, 0.07, 8, 20), 0, 0, 0, 0, Math.PI / 2, 0);
+
+  const makeTwistedTail = (side) => {
+    const g = new THREE.ConeGeometry(0.46, 0.62, 12, 3, true);
+    g.translate(0, -0.31, 0); // apex at origin, flared edge at y = -0.62
+    const tp = g.attributes.position;
+    for (let i = 0; i < tp.count; i++) {
+      const x = tp.getX(i), y = tp.getY(i), z = tp.getZ(i);
+      const t = clamp(-y / 0.62, 0, 1);
+      const a = Math.atan2(x, z);
+      const pleat = 1 + 0.24 * Math.sin(a * 6) * t;
+      const twist = t * 0.65 * side;
+      const rx = x * Math.cos(twist) - z * Math.sin(twist);
+      const rz = x * Math.sin(twist) + z * Math.cos(twist);
+      tp.setXYZ(i, rx * pleat, y, rz * pleat * 0.72);
+    }
+    g.computeVertexNormals();
+    g.rotateZ(side * Math.PI / 2);
+    g.translate(side * 0.66, 0, 0);
+    return g;
+  };
+  const wrapEnds = mergeAndDispose([
+    makeTwistedTail(-1),
+    makeTwistedTail(1),
+    placed(new THREE.TorusGeometry(0.11, 0.036, 6, 12), -0.68, 0, 0, 0, Math.PI / 2, 0),
+    placed(new THREE.TorusGeometry(0.11, 0.036, 6, 12), 0.68, 0, 0, 0, Math.PI / 2, 0),
+  ]);
+
+  // Type 2: Mini Pumpkin Lantern Bonus (ribbed glowing mini-pumpkin + wire bail handle)
+  const bailHandle = placed(new THREE.TorusGeometry(0.68, 0.04, 6, 18, Math.PI), 0, 0.42, 0);
+
+  return { lollipopA, lollipopB, lollipopStick, lollipopBow, wrapBody, wrapBand, wrapEnds, bailHandle, pumpkinGeos };
+}
+
+function buildCandies(prioritySpots, castleSpots, pumpkinGeos) {
   const group = new THREE.Group(); group.name = "candies";
   const N = CONFIG.candies.count;
+
+  // Curated foreground showcase spots so all 3 candy types appear right along the opening route
+  const curated = [
+    new THREE.Vector3(-4.5, Terrain.heightAt(-4.5, 16) + 12.5, 16),   // Swirl lollipop ahead-left
+    new THREE.Vector3(5.2, Terrain.heightAt(5.2, 6) + 13.5, 6),       // Wrapped candy ahead-right
+    ...prioritySpots,                                                  // Arch openings (incl. hero arch!)
+  ];
+  const spots = [];
+  for (const p of curated) {
+    if (spots.length < N && spots.every((o) => o.distanceTo(p) > 10)) spots.push(p);
+  }
   const shuffled = castleSpots.map((p) => [rng(), p]).sort((a, b) => a[0] - b[0]).map((e) => e[1]);
-  const spots = shuffled.slice(0, Math.min(12, N));
+  for (const p of shuffled) {
+    if (spots.length >= Math.min(14, N)) break;
+    if (spots.every((o) => o.distanceTo(p) > 16)) spots.push(p);
+  }
   let guard = 0;
   while (spots.length < N && guard++ < 500) {
     const g = randomGroundPoint(-10, CONFIG.world.radius * 0.9);
-    const p = new THREE.Vector3(g.x, g.y + rand(7, 30), g.z);
-    if (pointIsClear(p) && spots.every((o) => o.distanceTo(p) > 28)) spots.push(p);
+    const p = new THREE.Vector3(g.x, g.y + rand(8, 30), g.z);
+    if (pointIsClear(p) && spots.every((o) => o.distanceTo(p) > 26)) spots.push(p);
   }
-  const geo = {
-    orb: new THREE.SphereGeometry(0.6, 20, 14),
-    orbit: new THREE.TorusGeometry(1.0, 0.09, 8, 36),
-    ring: new THREE.TorusGeometry(0.95, 0.28, 12, 32),
-    core: new THREE.SphereGeometry(0.32, 14, 10),
-    wrap: new THREE.SphereGeometry(0.55, 18, 12).scale(1.25, 0.85, 0.85),
-    wrapEnd: new THREE.ConeGeometry(0.38, 0.55, 10),
-  };
+
+  const geo = makeCandyGeometries(pumpkinGeos);
   const candies = spots.map((spot, i) => {
-    const ci = i % MAT.candy.length, mat = MAT.candy[ci], alt = MAT.candy[(ci + 2) % MAT.candy.length];
+    const ci = i % MAT.candy.length;
+    const mat = MAT.candy[ci];
+    const alt = MAT.candy[(ci + 2) % MAT.candy.length];
     const root = new THREE.Group(); root.position.copy(spot);
     const spin = new THREE.Group(); root.add(spin);
     const type = i % 3;
-    if (type === 0) {                                    // orb with orbiting ring
-      spin.add(new THREE.Mesh(geo.orb, mat));
-      const o = new THREE.Mesh(geo.orbit, alt); o.rotation.x = Math.PI / 2.6; spin.add(o);
-    } else if (type === 1) {                             // glowing ring lollipop
-      spin.add(new THREE.Mesh(geo.ring, mat));
-      spin.add(new THREE.Mesh(geo.core, alt));
-    } else {                                             // classic wrapped candy
-      spin.add(new THREE.Mesh(geo.wrap, mat));
-      for (const s of [-1, 1]) {
-        const e = new THREE.Mesh(geo.wrapEnd, alt);
-        e.position.x = s * 0.95; e.rotation.z = s * Math.PI / 2; spin.add(e);
-      }
+    let glowColor = CONFIG.candyColors[ci];
+
+    if (type === 0) {
+      // Type 0: Spiral Swirl Lollipop on a stick
+      spin.add(new THREE.Mesh(geo.lollipopA, mat));
+      spin.add(new THREE.Mesh(geo.lollipopB, MAT.candyWhite));
+      spin.add(new THREE.Mesh(geo.lollipopStick, MAT.candyStick));
+      spin.add(new THREE.Mesh(geo.lollipopBow, alt));
+      spin.scale.setScalar(1.08);
+    } else if (type === 1) {
+      // Type 1: Wrapped Candy with twisted pleated tails
+      spin.add(new THREE.Mesh(geo.wrapBody, mat));
+      spin.add(new THREE.Mesh(geo.wrapBand, MAT.candyWhite));
+      spin.add(new THREE.Mesh(geo.wrapEnds, alt));
+      spin.scale.setScalar(1.12);
+    } else {
+      // Type 2: Mini Pumpkin Lantern Bonus
+      const pBody = new THREE.Mesh(geo.pumpkinGeos.body, MAT.candyMiniPumpkin);
+      const pFace = new THREE.Mesh(geo.pumpkinGeos.face, MAT.pumpkinFace);
+      const pStem = new THREE.Mesh(geo.pumpkinGeos.stem, MAT.pumpkinStem);
+      const pBail = new THREE.Mesh(geo.bailHandle, MAT.witch.gold);
+      pBody.scale.setScalar(0.72); pFace.scale.setScalar(0.72); pStem.scale.setScalar(0.72);
+      spin.add(pBody, pFace, pStem, pBail);
+      glowColor = 0xffa630;
     }
-    const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture, color: CONFIG.candyColors[ci],
-      transparent: true, opacity: 0.7, depthWrite: false, blending: THREE.AdditiveBlending }));
-    glow.scale.setScalar(4.2); root.add(glow);
+
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTexture, color: glowColor,
+      transparent: true, opacity: 0.68, depthWrite: false, blending: THREE.AdditiveBlending,
+    }));
+    glow.scale.setScalar(4.4); root.add(glow);
     group.add(root);
-    return { root, spin, glow, base: spot.clone(), phase: rand(0, TAU), color: CONFIG.candyColors[ci], collected: false, anim: 0 };
+    return { root, spin, glow, base: spot.clone(), phase: rand(0, TAU), color: glowColor, collected: false, anim: 0 };
   });
   return { group, candies };
 }
 
+/** Shared animated ghost cloak templates (4 phases × 170 verts each = silky mobile performance). */
+const ghostTemplates = [];
+function buildGhostCloakTemplate(phaseSeed) {
+  const radSegs = 16, hSegs = 9; // (16+1) × (9+1) = 170 vertices (within 150–200 vert budget)
+  const positions = [], uvs = [], indices = [];
+  const heights = [];
+  for (let iy = 0; iy <= hSegs; iy++) {
+    const t = iy / hSegs; // 0 = top of hood, 1 = flowing hem
+    let r;
+    if (t < 0.28) {
+      // Smooth rounded hood dome
+      r = Math.sin((t / 0.28) * Math.PI * 0.5) * 0.72;
+    } else if (t < 0.45) {
+      // Subtle neck drape
+      const u = (t - 0.28) / 0.17;
+      r = lerp(0.72, 0.66, Math.sin(u * Math.PI));
+    } else {
+      // Graceful flowing bell cloak flare
+      const u = (t - 0.45) / 0.55;
+      r = 0.72 + Math.pow(u, 1.25) * 0.68;
+    }
+    const y = 1.55 - t * 2.55;
+    for (let ix = 0; ix <= radSegs; ix++) {
+      const u = ix / radSegs;
+      const a = u * TAU;
+      // Gentle forward brow overhang on the hood front (+Z)
+      const hoodBias = Math.exp(-Math.pow((t - 0.22) / 0.14, 2)) * Math.max(0, Math.cos(a)) * 0.16;
+      const rr = Math.max(0.004, r + hoodBias);
+      // Soft rounded fabric drape waves at the hem (no sharp triangular spikes!)
+      const hemWave = Math.sin(a * 4 + phaseSeed) * 0.1 * smoothstep(t, 0.55, 1.0);
+      positions.push(Math.sin(a) * rr, y + hemWave, Math.cos(a) * rr);
+      uvs.push(u, t);
+      heights.push(t);
+    }
+  }
+  const stride = radSegs + 1;
+  for (let iy = 0; iy < hSegs; iy++) {
+    for (let ix = 0; ix < radSegs; ix++) {
+      const a = iy * stride + ix, b = (iy + 1) * stride + ix;
+      const c = (iy + 1) * stride + (ix + 1), d = iy * stride + (ix + 1);
+      indices.push(a, d, b, b, d, c);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return { geo, base: Float32Array.from(positions), heights: Float32Array.from(heights), phaseSeed };
+}
+
 function buildGhosts(castleSpots) {
   const group = new THREE.Group(); group.name = "ghosts";
-  // Hooded jellyfish body: lathe profile + wavy hem
-  const prof = [];
-  for (let i = 0; i <= 16; i++) {
-    const t = i / 16;
-    const r = t < 0.45 ? Math.sin((t / 0.45) * Math.PI / 2) * 0.9 : 0.9 + (t - 0.45) * 0.6;
-    prof.push(new THREE.Vector2(Math.max(r, 0.001), 1.6 - t * 2.2));
-  }
-  const bodyGeo = new THREE.LatheGeometry(prof, 28);
-  const bp = bodyGeo.attributes.position;
-  for (let i = 0; i < bp.count; i++) {
-    const x = bp.getX(i), y = bp.getY(i), z = bp.getZ(i);
-    const t = (1.6 - y) / 2.2;
-    bp.setY(i, y + Math.sin(Math.atan2(x, z) * 7) * 0.18 * smoothstep(t, 0.6, 1));
-  }
-  bodyGeo.computeVertexNormals();
-  const eyeGeo = new THREE.SphereGeometry(0.13, 10, 8).scale(0.8, 1.25, 0.5);
-  const tentGeo = new THREE.ConeGeometry(0.11, 1.5, 6); tentGeo.rotateX(Math.PI); tentGeo.translate(0, -0.75, 0);
-  const haloMat = new THREE.SpriteMaterial({ map: glowTexture, color: 0x7fc8ff, transparent: true, opacity: 0.25,
-    depthWrite: false, blending: THREE.AdditiveBlending });
+  ghostTemplates.length = 0;
+  for (let i = 0; i < 4; i++) ghostTemplates.push(buildGhostCloakTemplate(i * 1.57));
 
+  const hoodInnerGeo = new THREE.SphereGeometry(0.54, 12, 10).scale(0.88, 1.02, 0.72);
+  const eyeGeo = new THREE.SphereGeometry(0.085, 8, 6);
+  // Soft flowing translucent wispy trail ("шлейф") curving gracefully behind & beneath
+  const trailA = taperedTube(new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, -0.45, -0.05),
+    new THREE.Vector3(0.08, -1.15, -0.35),
+    new THREE.Vector3(-0.06, -1.95, -0.82),
+    new THREE.Vector3(0.04, -2.65, -1.35),
+  ]), 10, 0.42, 0.02, 7);
+  const trailB = taperedTube(new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, -0.55, 0.05),
+    new THREE.Vector3(-0.14, -1.35, -0.22),
+    new THREE.Vector3(0.1, -2.15, -0.58),
+  ]), 8, 0.28, 0.015, 6);
+  const haloMat = new THREE.SpriteMaterial({
+    map: glowTexture, color: 0x8ad0ff, transparent: true, opacity: 0.26,
+    depthWrite: false, blending: THREE.AdditiveBlending,
+  });
+
+  // Curated foreground ghost near the approach + castle ghosts + roaming sky ghosts
+  const presetAnchors = [
+    new THREE.Vector3(14, Terrain.heightAt(14, -6) + 19, -6),
+    ...castleSpots,
+  ];
   const ghosts = [];
   for (let i = 0; i < CONFIG.ghosts.count; i++) {
-    let anchor = castleSpots[i];
-    if (!anchor) { const g = randomGroundPoint(-20); anchor = g.setY(g.y + rand(14, 38)); }
+    let anchor = presetAnchors[i];
+    if (!anchor) { const g = randomGroundPoint(-16); anchor = g.setY(g.y + rand(14, 38)); }
     const root = new THREE.Group();
     const body = new THREE.Group(); root.add(body);
-    body.add(new THREE.Mesh(bodyGeo, MAT.ghost));
-    for (const s of [-1, 1]) { const e = new THREE.Mesh(eyeGeo, MAT.ghostEye); e.position.set(s * 0.3, 0.95, 0.74); body.add(e); }
-    const tentacles = [];
-    for (let k = 0; k < 5; k++) {
-      const a = (k / 5) * TAU, t = new THREE.Mesh(tentGeo, MAT.ghost);
-      t.position.set(Math.sin(a) * 0.45, -0.3, Math.cos(a) * 0.45); body.add(t); tentacles.push(t);
+    const tpl = ghostTemplates[i % ghostTemplates.length];
+    body.add(new THREE.Mesh(tpl.geo, MAT.ghost));
+
+    // Shadowed hood cavity + two small glowing eyes
+    const inner = new THREE.Mesh(hoodInnerGeo, MAT.ghostHoodInner);
+    inner.position.set(0, 0.88, 0.14);
+    body.add(inner);
+    for (const s of [-1, 1]) {
+      const e = new THREE.Mesh(eyeGeo, MAT.ghostEye);
+      e.position.set(s * 0.21, 0.96, 0.56);
+      body.add(e);
     }
-    const halo = new THREE.Sprite(haloMat); halo.scale.setScalar(6); halo.position.y = 0.5; root.add(halo);
-    const scale = rand(1.4, 2.8);
+
+    // Soft translucent flowing tail wisps
+    const trails = [new THREE.Mesh(trailA, MAT.ghostTrail), new THREE.Mesh(trailB, MAT.ghostTrail)];
+    trails.forEach((tr) => body.add(tr));
+
+    const halo = new THREE.Sprite(haloMat); halo.scale.setScalar(5.8); halo.position.y = 0.55; root.add(halo);
+    const scale = rand(1.45, 2.55);
     root.scale.setScalar(scale);
     group.add(root);
-    ghosts.push({ root, body, tentacles, anchor, scale, radius: rand(6, 22), theta: rand(0, TAU),
-      angSpeed: rand(0.12, 0.3) * (rng() < 0.5 ? -1 : 1), phase: rand(0, TAU), bob: rand(0.6, 1.1) });
+    ghosts.push({
+      root, body, trails, anchor, scale,
+      radius: i === 0 ? 7.5 : rand(7, 22),
+      theta: i === 0 ? 2.1 : rand(0, TAU),
+      angSpeed: rand(0.14, 0.3) * (rng() < 0.5 ? -1 : 1),
+      phase: rand(0, TAU),
+      bob: rand(0.65, 1.15),
+    });
   }
   return { group, ghosts };
 }
@@ -1303,7 +2477,7 @@ initTouchControls();
  * 13. WORLD ASSEMBLY + GAME LOOP
  * ===========================================================================*/
 const game = { ready: false, started: false, paused: false, score: 0, total: CONFIG.candies.count, won: false };
-let witch, sky, lights, hud, audio, effects, candyList = [], ghostList = [];
+let witch, sky, lights, hud, audio, effects, candyList = [], ghostList = [], islandList = [];
 const timer = new THREE.Timer();
 timer.connect(document);
 
@@ -1313,21 +2487,40 @@ function buildWorld() {
   sky = buildSky(); scene.add(sky);
   lights = buildLights();
 
-  const castleCandy = [], castleGhost = [], castlePumpkins = [];
+  const castleCandy = [], castleGhost = [], castlePumpkins = [], merlonMatrices = [];
   for (const site of Terrain.sites) {
-    const { group, spots } = buildCastle(site);
+    const { group, spots } = buildCastle(site, merlonMatrices);
     scene.add(group);
-    castleCandy.push(...spots.candies); castleGhost.push(...spots.ghosts); castlePumpkins.push(...spots.pumpkins);
+    castleCandy.push(...spots.candies);
+    castleGhost.push(...spots.ghosts);
+    castlePumpkins.push(...spots.pumpkins);
   }
-  scene.add(buildRocks());
-  scene.add(buildTrees());
-  scene.add(buildPumpkins(castlePumpkins));
+  scene.add(buildCastleMerlons(merlonMatrices));
 
-  const c = buildCandies(castleCandy); scene.add(c.group); candyList = c.candies;
-  const g = buildGhosts(castleGhost); scene.add(g.group); ghostList = g.ghosts;
+  const arches = buildStoneArches();
+  scene.add(arches.group);
+
+  const pumpkinGeos = buildPumpkinGeometries();
+  const trees = buildTrees();
+  scene.add(trees.group);
+  scene.add(buildRocks());
+  scene.add(buildGraveyardDecor());
+  scene.add(buildPumpkins(castlePumpkins, pumpkinGeos));
+
+  const fl = buildFloatingIslands(trees.variantGeos[0], pumpkinGeos);
+  scene.add(fl.group);
+  islandList = fl.islands;
+
+  const c = buildCandies(arches.candySpots, castleCandy, pumpkinGeos);
+  scene.add(c.group);
+  candyList = c.candies;
+
+  const g = buildGhosts(castleGhost);
+  scene.add(g.group);
+  ghostList = g.ghosts;
 
   witch = new Witch();
-  witch.object.position.set(0, Terrain.heightAt(0, 40) + 18, 40);
+  witch.object.position.set(0, Terrain.heightAt(0, 40) + 16, 40);
   scene.add(witch.object);
 
   camera.position.set(0, witch.object.position.y + CONFIG.camera.height, 40 + CONFIG.camera.distance);
@@ -1390,7 +2583,7 @@ function updateCandies(dt, t) {
       continue;
     }
     c.spin.rotation.y += dt * 1.6;
-    c.spin.rotation.z = Math.sin(t * 1.3 + c.phase) * 0.35;
+    c.spin.rotation.z = Math.sin(t * 1.3 + c.phase) * 0.25;
     c.root.position.y = c.base.y + Math.sin(t * 1.8 + c.phase) * 0.5;
     c.glow.material.opacity = 0.55 + Math.sin(t * 3 + c.phase) * 0.2;
     if (game.started && c.root.position.distanceToSquared(center) < pickR2) collectCandy(c);
@@ -1410,16 +2603,44 @@ function collectCandy(c) {
 }
 
 function updateGhosts(dt, t) {
+  // Animate the 4 shared ghost cloth templates in-place (170 verts each, zero allocations)
+  for (const tpl of ghostTemplates) {
+    const pos = tpl.geo.attributes.position, b = tpl.base, hs = tpl.heights, ph = tpl.phaseSeed;
+    for (let i = 0; i < pos.count; i++) {
+      const x0 = b[i * 3], y0 = b[i * 3 + 1], z0 = b[i * 3 + 2];
+      const ht = hs[i];
+      const w = smoothstep(ht, 0.34, 1.0);
+      if (w <= 0) continue;
+      const a = Math.atan2(x0, z0);
+      const fold = (Math.sin(a * 3 + t * 2.4 + ph) * 0.08 + Math.cos(ht * 5 - t * 3.1 + ph) * 0.065) * w;
+      const driftZ = -(0.12 + Math.sin(t * 1.7 + ph) * 0.07) * w * w;
+      const scaleR = 1 + fold;
+      pos.setXYZ(i, x0 * scaleR, y0 + Math.sin(a * 2 + t * 2.0 + ph) * 0.06 * w, z0 * scaleR + driftZ);
+    }
+    pos.needsUpdate = true;
+    tpl.geo.computeVertexNormals();
+  }
+
   for (const g of ghostList) {
     g.theta += g.angSpeed * dt;
     const x = g.anchor.x + Math.cos(g.theta) * g.radius, z = g.anchor.z + Math.sin(g.theta) * g.radius;
-    g.root.position.set(x, g.anchor.y + Math.sin(t * g.bob + g.phase) * 1.8, z);
+    g.root.position.set(x, g.anchor.y + Math.sin(t * g.bob + g.phase) * 1.65, z);
     const dir = Math.sign(g.angSpeed);
     g.root.rotation.y = Math.atan2(-Math.sin(g.theta) * dir, Math.cos(g.theta) * dir);
-    const pulse = Math.sin(t * 2.2 + g.phase);
-    g.body.scale.set(1 - pulse * 0.05, 1 + pulse * 0.07, 1 - pulse * 0.05);   // jellyfish breathing
-    g.body.rotation.z = Math.sin(t * 0.9 + g.phase) * 0.12;
-    g.tentacles.forEach((tn, i) => { tn.rotation.x = Math.sin(t * 2.4 + i * 1.3 + g.phase) * 0.35; tn.rotation.z = Math.cos(t * 2 + i) * 0.25; });
+    const pulse = Math.sin(t * 2.0 + g.phase);
+    g.body.scale.set(1 - pulse * 0.04, 1 + pulse * 0.055, 1 - pulse * 0.04);
+    g.body.rotation.z = Math.sin(t * 0.85 + g.phase) * 0.1;
+    g.body.rotation.x = 0.08 + Math.sin(t * 1.1 + g.phase) * 0.05;
+    g.trails.forEach((tr, i) => {
+      tr.rotation.z = Math.sin(t * 1.9 + g.phase + i * 1.4) * 0.18;
+      tr.rotation.x = Math.cos(t * 1.5 + g.phase + i) * 0.12;
+    });
+  }
+}
+
+function updateFloatingIslands(t) {
+  for (const isl of islandList) {
+    isl.root.position.y = isl.baseY + Math.sin(t * isl.speed + isl.phase) * isl.amp;
   }
 }
 
@@ -1463,6 +2684,7 @@ function animate() {
   }
   updateCandies(active ? dt : 0, t);
   updateGhosts(dt, t);
+  updateFloatingIslands(t);
   effects.update(dt);
   updateCamera(dt);
   updateLights();
