@@ -170,11 +170,11 @@ const urlSeed = Number(new URLSearchParams(location.search).get("seed"));
 const CONFIG = {
   seed: Number.isFinite(urlSeed) && urlSeed > 0 ? urlSeed : Math.floor(Math.random() * 1e9),
   world: { size: 780, segments: 150, radius: 300, maxAltitude: 175 },
-  fog: { color: 0x121536, density: 0.0049 },
+  fog: { color: 0x0c0f28, density: 0.0049 },
   sky: {
-    zenith: 0x020411,
-    mid: 0x0d1236,
-    horizon: 0x261d4e,
+    zenith: 0x010209,
+    mid: 0x05081d,
+    horizon: 0x151434,
     moonDir: new THREE.Vector3(-0.52, 0.22, -0.82).normalize(),
   },
   castles: { count: 5, minDist: 145, maxDist: 235 },
@@ -412,32 +412,46 @@ function makeGlowTexture() {
   return t;
 }
 
-/** Crisp soft circular star sprite texture (eliminates square star points). */
+/** Crisp soft circular white star sprite texture (pure white RGB fade avoids dark fringe). */
 function makeStarTexture() {
   const c = document.createElement("canvas"); c.width = c.height = 64;
   const g = c.getContext("2d");
-  const grd = g.createRadialGradient(32, 32, 0, 32, 32, 31);
-  grd.addColorStop(0, "rgba(255,255,255,1)");
-  grd.addColorStop(0.26, "rgba(240,246,255,0.85)");
-  grd.addColorStop(0.55, "rgba(190,215,255,0.22)");
-  grd.addColorStop(1, "rgba(150,180,255,0)");
+  const grd = g.createRadialGradient(32, 32, 0, 32, 32, 30);
+  grd.addColorStop(0.0, "rgba(255,255,255,1)");
+  grd.addColorStop(0.28, "rgba(255,255,255,0.88)");
+  grd.addColorStop(0.60, "rgba(255,255,255,0.22)");
+  grd.addColorStop(1.0, "rgba(255,255,255,0)");
   g.fillStyle = grd; g.fillRect(0, 0, 64, 64);
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
 
+/** Smooth feathered pale moon disc with soft interior craters and zero dark edge speckles. */
 function makeMoonTexture() {
   const S = 512, c = document.createElement("canvas"); c.width = c.height = S;
-  const g = c.getContext("2d"), R = S * 0.46, C = S / 2;
-  const base = g.createRadialGradient(C - R * 0.25, C - R * 0.25, R * 0.1, C, C, R);
-  base.addColorStop(0, "#fffbea"); base.addColorStop(0.7, "#efe8cf"); base.addColorStop(1, "#cfc6a8");
-  g.fillStyle = base; g.beginPath(); g.arc(C, C, R, 0, TAU); g.fill();
-  g.save(); g.beginPath(); g.arc(C, C, R, 0, TAU); g.clip();
+  const g = c.getContext("2d"), R = S * 0.44, C = S / 2;
+  // Soft pale-warm outer alpha feather filling the whole canvas so bilinear/mipmap filtering never samples transparent black
+  const base = g.createRadialGradient(C - R * 0.2, C - R * 0.2, R * 0.08, C, C, R);
+  base.addColorStop(0.0, "rgba(255,251,234,1)");
+  base.addColorStop(0.72, "rgba(236,229,204,1)");
+  base.addColorStop(0.90, "rgba(216,208,184,0.96)");
+  base.addColorStop(1.0, "rgba(216,208,184,0)");
+  g.fillStyle = base; g.fillRect(0, 0, S, S);
+
+  // Soft blended maria/craters strictly inside 0.80 * R so none touch or darken the moon rim
+  g.save();
+  g.beginPath(); g.arc(C, C, R * 0.86, 0, TAU); g.clip();
   const mr = mulberry32(1337);
-  for (let i = 0; i < 46; i++) {
-    const a = mr() * TAU, d = Math.sqrt(mr()) * R * 0.92, r = (mr() < 0.2 ? 0.16 : 0.05) * R * (0.4 + mr());
-    g.fillStyle = `rgba(150, 140, 120, ${0.12 + mr() * 0.22})`;
-    g.beginPath(); g.arc(C + Math.cos(a) * d, C + Math.sin(a) * d, r, 0, TAU); g.fill();
+  for (let i = 0; i < 34; i++) {
+    const a = mr() * TAU, d = Math.sqrt(mr()) * R * 0.74;
+    const r = (mr() < 0.22 ? 0.14 : 0.055) * R * (0.45 + mr() * 0.85);
+    const cx = C + Math.cos(a) * d, cy = C + Math.sin(a) * d;
+    const cg = g.createRadialGradient(cx, cy, r * 0.1, cx, cy, r);
+    const alpha = 0.09 + mr() * 0.14;
+    cg.addColorStop(0, `rgba(155, 146, 128, ${alpha})`);
+    cg.addColorStop(1, "rgba(155, 146, 128, 0)");
+    g.fillStyle = cg;
+    g.beginPath(); g.arc(cx, cy, r, 0, TAU); g.fill();
   }
   g.restore();
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
@@ -451,7 +465,7 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "hi
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.15;
+renderer.toneMappingExposure = 1.08;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 document.getElementById("app").appendChild(renderer.domElement);
@@ -460,7 +474,8 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(CONFIG.sky.zenith);
 scene.fog = new THREE.FogExp2(CONFIG.fog.color, CONFIG.fog.density);
 
-const camera = new THREE.PerspectiveCamera(CONFIG.camera.fov, window.innerWidth / window.innerHeight, 0.1, 2200);
+// near=0.6 gives 6x higher depth-buffer precision across the world to prevent z-fighting
+const camera = new THREE.PerspectiveCamera(CONFIG.camera.fov, window.innerWidth / window.innerHeight, 0.6, 1650);
 
 // Selective HDR Bloom pipeline: RenderPass → UnrealBloomPass → OutputPass
 const composerTarget = new THREE.WebGLRenderTarget(window.innerWidth, window.innerHeight, {
@@ -472,13 +487,13 @@ composer.setSize(window.innerWidth, window.innerHeight);
 composer.addPass(new RenderPass(scene, camera));
 const bloomPass = new UnrealBloomPass(
   new THREE.Vector2(Math.floor(window.innerWidth * 0.5), Math.floor(window.innerHeight * 0.5)),
-  0.45, // strength
-  0.35, // radius
-  0.9,  // threshold (keeps ground, castle stone, cape & sky completely bloom-free)
+  0.34, // crisp subtle strength — no screen glare or muddy halos
+  0.28, // tight clean radius
+  0.96, // strict HDR threshold so matte terrain, stone, roofs, cape & sky never bloom
 );
-bloomPass.threshold = 0.9;
-bloomPass.strength = 0.45;
-bloomPass.radius = 0.35;
+bloomPass.threshold = 0.96;
+bloomPass.strength = 0.34;
+bloomPass.radius = 0.28;
 // Keep bloom blur passes at half resolution on resize (identical soft glow, 4x less mobile fillrate)
 const _bloomSetSize = bloomPass.setSize.bind(bloomPass);
 bloomPass.setSize = (w, h) => _bloomSetSize(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5)));
@@ -498,7 +513,7 @@ const Pipeline = {
 /* =============================================================================
  * 3. PROCEDURAL PBR TEXTURES (CanvasTexture) & CENTRAL MATERIAL REGISTRY
  * Each PBR surface gets colorMap (SRGB), bumpMap (linear), roughnessMap (linear)
- * with RepeatWrapping & anisotropy.
+ * with RepeatWrapping & anisotropy. Matte surfaces stay strictly in 0.85–0.98.
  * ===========================================================================*/
 const MAX_ANISO = Math.min(4, renderer.capabilities.getMaxAnisotropy() || 1);
 
@@ -519,15 +534,15 @@ function makeTripletCanvases(size) {
   return { cC, cB, cR, gC: cC.getContext("2d"), gB: cB.getContext("2d"), gR: cR.getContext("2d") };
 }
 
-/** 1) Gothic castle ashlar stone: courses, recessed mortar seams, weathering streaks & lower moss. */
+/** 1) Gothic castle ashlar stone: courses, recessed mortar seams, weathering streaks & lower moss (matte 0.87–0.98). */
 function makeCastleStonePBR() {
   const S = 256, r = mulberry32(4101);
   const { cC, cB, cR, gC, gB, gR } = makeTripletCanvases(S);
 
   // Dark recessed mortar background
   gC.fillStyle = "#2d3042"; gC.fillRect(0, 0, S, S);
-  gB.fillStyle = "#181818"; gB.fillRect(0, 0, S, S);
-  gR.fillStyle = "#f4f4f4"; gR.fillRect(0, 0, S, S);
+  gB.fillStyle = "#242424"; gB.fillRect(0, 0, S, S);
+  gR.fillStyle = "#f8f8f8"; gR.fillRect(0, 0, S, S);
 
   const rows = 8, cols = 4, rowH = S / rows, colW = S / cols, seam = 2.5;
   for (let row = 0; row < rows; row++) {
@@ -541,11 +556,11 @@ function makeCastleStonePBR() {
       gC.fillStyle = `rgb(${shade - 6}, ${shade - 2}, ${Math.min(255, shade + 16 + bTint)})`;
       gC.fillRect(bx + seam * 0.5, by + seam * 0.5, bw, bh);
       // Raised block bevel in bump
-      const bVal = 155 + Math.floor(r() * 65);
+      const bVal = 155 + Math.floor(r() * 55);
       gB.fillStyle = `rgb(${bVal},${bVal},${bVal})`;
       gB.fillRect(bx + seam * 0.5 + 1.5, by + seam * 0.5 + 1.5, bw - 3, bh - 3);
-      // Slight roughness variance per stone (0.76..0.92)
-      const rVal = 196 + Math.floor(r() * 42);
+      // Strictly matte stone roughness (0.87..0.97) — zero blotchy specular patches
+      const rVal = 222 + Math.floor(r() * 26);
       gR.fillStyle = `rgb(${rVal},${rVal},${rVal})`;
       gR.fillRect(bx + seam * 0.5, by + seam * 0.5, bw, bh);
       // Chiseled pitting speckles inside each block
@@ -555,22 +570,18 @@ function makeCastleStonePBR() {
         const dark = r() < 0.55;
         gC.fillStyle = dark ? "rgba(22,26,42,0.22)" : "rgba(195,205,232,0.12)";
         gC.fillRect(px, py, pr, pr);
-        gB.fillStyle = dark ? "rgba(40,40,40,0.35)" : "rgba(240,240,240,0.22)";
+        gB.fillStyle = dark ? "rgba(48,48,48,0.32)" : "rgba(232,232,232,0.2)";
         gB.fillRect(px, py, pr, pr);
       }
     }
   }
-  // Vertical dark rain streaks ("потёки") dripping down wall joints
+  // Vertical dark rain streaks ("потёки") dripping down wall joints (kept matte so no glossy bands form)
   for (let i = 0; i < 36; i++) {
     const sx = r() * S, sy = r() * S * 0.65, sw = 1.5 + r() * 5, sh = 24 + r() * 96;
     const grd = gC.createLinearGradient(sx, sy, sx, sy + sh);
     grd.addColorStop(0, "rgba(18,22,34,0.34)");
     grd.addColorStop(1, "rgba(18,22,34,0)");
     gC.fillStyle = grd; gC.fillRect(sx, sy, sw, sh);
-    const grdR = gR.createLinearGradient(sx, sy, sx, sy + sh);
-    grdR.addColorStop(0, "rgba(145,145,145,0.25)"); // damp streak slightly less rough
-    grdR.addColorStop(1, "rgba(145,145,145,0)");
-    gR.fillStyle = grdR; gR.fillRect(sx, sy, sw, sh);
   }
   // Moss creeping near the bottom of stone courses
   for (let i = 0; i < 64; i++) {
@@ -579,7 +590,7 @@ function makeCastleStonePBR() {
     grd.addColorStop(0, "rgba(42,74,44,0.48)");
     grd.addColorStop(1, "rgba(42,74,44,0)");
     gC.fillStyle = grd; gC.beginPath(); gC.arc(mx, my, mr, 0, TAU); gC.fill();
-    gR.fillStyle = "rgba(246,246,246,0.45)"; gR.beginPath(); gR.arc(mx, my, mr * 0.85, 0, TAU); gR.fill();
+    gR.fillStyle = "rgba(250,250,250,0.45)"; gR.beginPath(); gR.arc(mx, my, mr * 0.85, 0, TAU); gR.fill();
   }
   return {
     map: finalizeTex(cC, true, 2.5, 2.5),
@@ -588,14 +599,14 @@ function makeCastleStonePBR() {
   };
 }
 
-/** 2) Dark-blue gothic slate roof tiles ("черепица") with subtle cool moonlit glint. */
+/** 2) Dark-blue gothic slate roof tiles ("черепица") with soft satin moonlit sheen (0.72–0.88, no harsh stripes). */
 function makeCastleRoofPBR() {
   const S = 256, r = mulberry32(4202);
   const { cC, cB, cR, gC, gB, gR } = makeTripletCanvases(S);
 
   gC.fillStyle = "#141932"; gC.fillRect(0, 0, S, S);
-  gB.fillStyle = "#202020"; gB.fillRect(0, 0, S, S);
-  gR.fillStyle = "#a8a8a8"; gR.fillRect(0, 0, S, S);
+  gB.fillStyle = "#282828"; gB.fillRect(0, 0, S, S);
+  gR.fillStyle = "#dcdcdc"; gR.fillRect(0, 0, S, S);
 
   const rows = 10, cols = 8, rh = S / rows, cw = S / cols;
   for (let row = -1; row <= rows; row++) {
@@ -615,11 +626,11 @@ function makeCastleRoofPBR() {
         if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1.4; ctx.stroke(); }
       };
       drawShingle(gC, `rgb(${cr},${cg},${cb})`, "rgba(10,12,26,0.85)");
-      const bv = Math.floor(150 + v * 70);
-      drawShingle(gB, `rgb(${bv},${bv},${bv})`, "#141414");
-      // Slight glossy variation on tiles (0.36..0.64) to catch cold moon specular rim
-      const rv = Math.floor(96 + v * 66);
-      drawShingle(gR, `rgb(${rv},${rv},${rv})`, "#dcdcdc");
+      const bv = Math.floor(150 + v * 58);
+      drawShingle(gB, `rgb(${bv},${bv},${bv})`, "#242424");
+      // Soft matte-satin roof slate (0.72..0.88) — subtle cold glint without harsh specular spots
+      const rv = Math.floor(184 + v * 40);
+      drawShingle(gR, `rgb(${rv},${rv},${rv})`, "#ebebeb");
     }
   }
   return {
@@ -629,7 +640,7 @@ function makeCastleRoofPBR() {
   };
 }
 
-/** 3) Damp dark soil, moss patches & stony grit (roughness 0.85–0.98 — zero plastic sheen). */
+/** 3) Damp dark soil, moss patches & stony grit (strictly matte 0.89–0.99 — zero plastic sheen or bands). */
 function makeGroundPBR() {
   const S = 256, r = mulberry32(4303);
   const { cC, cB, cR, gC, gB, gR } = makeTripletCanvases(S);
@@ -637,7 +648,7 @@ function makeGroundPBR() {
   // Neutral-bright textured albedo because MAT.terrain multiplies with vertexColors
   gC.fillStyle = "#b8b4ae"; gC.fillRect(0, 0, S, S);
   gB.fillStyle = "#808080"; gB.fillRect(0, 0, S, S);
-  gR.fillStyle = "#e8e8e8"; gR.fillRect(0, 0, S, S); // base ~0.91 roughness
+  gR.fillStyle = "#f0f0f0"; gR.fillRect(0, 0, S, S); // base ~0.94 matte roughness
 
   // Seamless wrapped organic soil & moss blotches
   const drawWrappedDisc = (ctx, x, y, rad, color) => {
@@ -653,13 +664,13 @@ function makeGroundPBR() {
     const kind = r();
     if (kind < 0.38) {
       drawWrappedDisc(gC, x, y, rad, "rgba(130,152,118,0.42)"); // moss patch
-      drawWrappedDisc(gR, x, y, rad, "rgba(250,250,250,0.45)"); // 0.98 matte moss
+      drawWrappedDisc(gR, x, y, rad, "rgba(252,252,252,0.45)"); // ~0.99 matte moss
     } else if (kind < 0.74) {
       drawWrappedDisc(gC, x, y, rad, "rgba(118,100,86,0.45)");  // damp dark soil
-      drawWrappedDisc(gR, x, y, rad, "rgba(218,218,218,0.35)"); // ~0.86 damp earth
+      drawWrappedDisc(gR, x, y, rad, "rgba(228,228,228,0.35)"); // ~0.89 damp earth
     } else {
       drawWrappedDisc(gC, x, y, rad * 0.7, "rgba(165,168,182,0.35)"); // stony gravel patch
-      drawWrappedDisc(gB, x, y, rad * 0.65, "rgba(210,210,210,0.3)");
+      drawWrappedDisc(gB, x, y, rad * 0.65, "rgba(198,198,198,0.28)");
     }
   }
   // Fine pebbles, root grit & soil grain
@@ -668,9 +679,9 @@ function makeGroundPBR() {
     const light = r() > 0.5;
     gC.fillStyle = light ? "rgba(220,218,212,0.18)" : "rgba(48,40,36,0.28)";
     gC.fillRect(x, y, w, h);
-    gB.fillStyle = light ? "rgba(235,235,235,0.42)" : "rgba(35,35,35,0.42)";
+    gB.fillStyle = light ? "rgba(215,215,215,0.35)" : "rgba(48,48,48,0.35)";
     gB.fillRect(x, y, w, h);
-    gR.fillStyle = light ? "rgba(248,248,248,0.3)" : "rgba(217,217,217,0.3)";
+    gR.fillStyle = light ? "rgba(252,252,252,0.3)" : "rgba(228,228,228,0.3)";
     gR.fillRect(x, y, w, h);
   }
   return {
@@ -680,14 +691,14 @@ function makeGroundPBR() {
   };
 }
 
-/** 4) Fine woven wool/twill fabric PBR for witch cape, tunic & hat. */
+/** 4) Fine woven wool/twill fabric PBR for witch cape, tunic & hat (matte 0.87–0.97). */
 function makeWitchClothPBR() {
   const S = 256, r = mulberry32(4404);
   const { cC, cB, cR, gC, gB, gR } = makeTripletCanvases(S);
 
   gC.fillStyle = "#d8d4de"; gC.fillRect(0, 0, S, S);
   gB.fillStyle = "#7c7c7c"; gB.fillRect(0, 0, S, S);
-  gR.fillStyle = "#d8d8d8"; gR.fillRect(0, 0, S, S); // 0.85 woven cloth
+  gR.fillStyle = "#eaeaea"; gR.fillRect(0, 0, S, S); // ~0.92 matte wool cloth
 
   // Fine woven warp & weft threads
   for (let i = 0; i < S; i += 4) {
@@ -695,9 +706,9 @@ function makeWitchClothPBR() {
     gC.fillStyle = `rgba(${shade},${shade - 4},${shade + 4},0.35)`;
     gC.fillRect(i, 0, 2, S);
     gC.fillRect(0, i, S, 2);
-    gB.fillStyle = i % 8 === 0 ? "rgba(215,215,215,0.42)" : "rgba(55,55,55,0.35)";
+    gB.fillStyle = i % 8 === 0 ? "rgba(205,205,205,0.36)" : "rgba(62,62,62,0.32)";
     gB.fillRect(i, 0, 2, S);
-    gB.fillStyle = i % 8 === 4 ? "rgba(200,200,200,0.42)" : "rgba(60,60,60,0.35)";
+    gB.fillStyle = i % 8 === 4 ? "rgba(195,195,195,0.36)" : "rgba(66,66,66,0.32)";
     gB.fillRect(0, i, S, 2);
   }
   // Subtle organic cloth mottling
@@ -707,7 +718,7 @@ function makeWitchClothPBR() {
     grd.addColorStop(0, r() < 0.5 ? "rgba(170,164,184,0.2)" : "rgba(245,242,252,0.16)");
     grd.addColorStop(1, "rgba(0,0,0,0)");
     gC.fillStyle = grd; gC.beginPath(); gC.arc(x, y, rad, 0, TAU); gC.fill();
-    gR.fillStyle = r() < 0.5 ? "rgba(238,238,238,0.25)" : "rgba(198,198,198,0.25)";
+    gR.fillStyle = r() < 0.5 ? "rgba(248,248,248,0.3)" : "rgba(222,222,222,0.3)";
     gR.beginPath(); gR.arc(x, y, rad * 0.8, 0, TAU); gR.fill();
   }
   return {
@@ -717,28 +728,27 @@ function makeWitchClothPBR() {
   };
 }
 
-/** 5) Matte pebbled leather PBR for witch belt, boots & broom leather straps. */
+/** 5) Matte pebbled leather PBR for witch belt, boots & broom straps (0.76–0.90). */
 function makeWitchLeatherPBR() {
   const S = 256, r = mulberry32(4505);
   const { cC, cB, cR, gC, gB, gR } = makeTripletCanvases(S);
 
   gC.fillStyle = "#b4a092"; gC.fillRect(0, 0, S, S);
   gB.fillStyle = "#707070"; gB.fillRect(0, 0, S, S);
-  gR.fillStyle = "#989898"; gR.fillRect(0, 0, S, S); // matte leather ~0.60
+  gR.fillStyle = "#d0d0d0"; gR.fillRect(0, 0, S, S); // matte leather ~0.82
 
   for (let i = 0; i < 650; i++) {
     const x = r() * S, y = r() * S, rad = 2 + r() * 4.5;
     gC.fillStyle = r() < 0.5 ? "rgba(70,54,44,0.22)" : "rgba(220,206,194,0.16)";
     gC.beginPath(); gC.arc(x, y, rad, 0, TAU); gC.fill();
-    gB.fillStyle = "rgba(215,215,215,0.34)";
+    gB.fillStyle = "rgba(205,205,205,0.32)";
     gB.beginPath(); gB.arc(x, y, rad * 0.85, 0, TAU); gB.fill();
-    gB.strokeStyle = "rgba(40,40,40,0.45)"; gB.lineWidth = 1; gB.stroke();
-    gR.fillStyle = r() < 0.5 ? "rgba(130,130,130,0.3)" : "rgba(176,176,176,0.3)";
+    gB.strokeStyle = "rgba(44,44,44,0.4)"; gB.lineWidth = 1; gB.stroke();
+    gR.fillStyle = r() < 0.5 ? "rgba(196,196,196,0.35)" : "rgba(230,230,230,0.35)";
     gR.beginPath(); gR.arc(x, y, rad, 0, TAU); gR.fill();
   }
-  // Subtle leather creases
   for (let i = 0; i < 18; i++) {
-    gB.strokeStyle = "rgba(28,28,28,0.45)"; gB.lineWidth = 1.2;
+    gB.strokeStyle = "rgba(32,32,32,0.4)"; gB.lineWidth = 1.2;
     gB.beginPath();
     const x0 = r() * S, y0 = r() * S;
     gB.moveTo(x0, y0); gB.quadraticCurveTo(x0 + (r() - 0.5) * 60, y0 + (r() - 0.5) * 40, x0 + (r() - 0.5) * 90, y0 + (r() - 0.5) * 60);
@@ -751,32 +761,31 @@ function makeWitchLeatherPBR() {
   };
 }
 
-/** 6) Dark lacquered grained wood PBR for the broomstick handle. */
+/** 6) Dark grained wood PBR for the broomstick handle (matte-satin 0.85–0.96, zero glare spots). */
 function makeBroomWoodPBR() {
   const S = 256, r = mulberry32(4606);
   const { cC, cB, cR, gC, gB, gR } = makeTripletCanvases(S);
 
   gC.fillStyle = "#523018"; gC.fillRect(0, 0, S, S);
   gB.fillStyle = "#848484"; gB.fillRect(0, 0, S, S);
-  gR.fillStyle = "#666666"; gR.fillRect(0, 0, S, S); // satin-lacquered wood ~0.40
+  gR.fillStyle = "#e2e2e2"; gR.fillRect(0, 0, S, S); // matte oiled wood ~0.89
 
   for (let x = 0; x < S; x += 2) {
     const wave = Math.sin(x * 0.14) * 14 + Math.cos(x * 0.31) * 7;
     const tone = clamp(68 + wave + (r() - 0.5) * 16, 28, 118);
     gC.fillStyle = `rgb(${Math.floor(tone * 1.18)}, ${Math.floor(tone * 0.68)}, ${Math.floor(tone * 0.34)})`;
     gC.fillRect(x, 0, 2, S);
-    const bv = clamp(128 + wave * 3 + (r() - 0.5) * 24, 40, 225);
+    const bv = clamp(128 + wave * 3 + (r() - 0.5) * 24, 48, 215);
     gB.fillStyle = `rgb(${Math.floor(bv)},${Math.floor(bv)},${Math.floor(bv)})`;
     gB.fillRect(x, 0, 2, S);
-    const rv = clamp(96 + (r() - 0.5) * 38, 68, 134);
+    const rv = clamp(230 + (r() - 0.5) * 24, 217, 246);
     gR.fillStyle = `rgb(${Math.floor(rv)},${Math.floor(rv)},${Math.floor(rv)})`;
     gR.fillRect(x, 0, 2, S);
   }
-  // Fine dark grain streaks & organic knot
   for (let i = 0; i < 42; i++) {
     const x = r() * S, w = 1 + r() * 2.5;
     gC.fillStyle = "rgba(24,10,4,0.38)"; gC.fillRect(x, 0, w, S);
-    gB.fillStyle = "rgba(32,32,32,0.5)"; gB.fillRect(x, 0, w, S);
+    gB.fillStyle = "rgba(38,38,38,0.45)"; gB.fillRect(x, 0, w, S);
   }
   gC.strokeStyle = "rgba(28,12,5,0.5)"; gC.lineWidth = 3;
   gC.beginPath(); gC.ellipse(128, 128, 14, 34, 0.1, 0, TAU); gC.stroke();
@@ -787,22 +796,22 @@ function makeBroomWoodPBR() {
   };
 }
 
-/** 7) Dry warm ochre straw fiber PBR for broom twigs. */
+/** 7) Dry warm ochre straw fiber PBR for broom twigs (strictly matte 0.87–0.97). */
 function makeBroomStrawPBR() {
   const S = 128, r = mulberry32(4707);
   const { cC, cB, cR, gC, gB, gR } = makeTripletCanvases(S);
 
   gC.fillStyle = "#c8a060"; gC.fillRect(0, 0, S, S);
   gB.fillStyle = "#808080"; gB.fillRect(0, 0, S, S);
-  gR.fillStyle = "#dedede"; gR.fillRect(0, 0, S, S);
+  gR.fillStyle = "#ececec"; gR.fillRect(0, 0, S, S);
 
   for (let x = 0; x < S; x += 2) {
     const v = r();
     gC.fillStyle = `rgb(${Math.floor(170 + v * 58)}, ${Math.floor(126 + v * 46)}, ${Math.floor(66 + v * 28)})`;
     gC.fillRect(x, 0, 2, S);
-    const bv = Math.floor(70 + v * 155);
+    const bv = Math.floor(78 + v * 140);
     gB.fillStyle = `rgb(${bv},${bv},${bv})`; gB.fillRect(x, 0, 2, S);
-    const rv = Math.floor(204 + v * 40);
+    const rv = Math.floor(222 + v * 26);
     gR.fillStyle = `rgb(${rv},${rv},${rv})`; gR.fillRect(x, 0, 2, S);
   }
   return {
@@ -837,16 +846,32 @@ function makeParticleTexture() {
   return t;
 }
 
+/** Adds subtle cool blue-violet lunar Fresnel rim contour to dark witch garments (stays below Bloom threshold). */
+function applyLunarRim(mat, strength = 0.52) {
+  mat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <opaque_fragment>",
+      `
+      float lunarRim = pow(1.0 - clamp(abs(dot(normalize(normal), normalize(vViewPosition))), 0.0, 1.0), 2.5);
+      outgoingLight += vec3(0.24, 0.30, 0.58) * lunarRim * ${strength.toFixed(2)};
+      #include <opaque_fragment>
+      `,
+    );
+  };
+  mat.customProgramCacheKey = () => `witch-lunar-rim-${strength.toFixed(2)}`;
+  return mat;
+}
+
 function createMaterials() {
-  const std = (o) => new THREE.MeshStandardMaterial({ flatShading: false, ...o });
+  const std = (o) => new THREE.MeshStandardMaterial({ flatShading: false, envMapIntensity: 0.0, ...o });
   // Selective-bloom emissive material (emissiveIntensity > 1.2 + toneMapped: false)
   const glow = (color, emissive, intensity = 1.65, extra = {}) => {
     const m = std({
       color,
       emissive: emissive ?? color,
       emissiveIntensity: intensity,
-      roughness: 0.25,
-      metalness: 0.05,
+      roughness: 0.45,
+      metalness: 0.0,
       toneMapped: false,
       ...extra,
     });
@@ -858,86 +883,105 @@ function createMaterials() {
       vertexColors: true,
       map: PBR.ground.map,
       bumpMap: PBR.ground.bumpMap,
-      bumpScale: 0.55,
+      bumpScale: 0.22,
       roughnessMap: PBR.ground.roughnessMap,
-      roughness: 1.0, // roughnessMap encodes exact 0.85–0.98 matte soil/moss range
-      metalness: 0.01,
+      roughness: 1.0, // roughnessMap encodes 0.89–0.99 strictly matte soil/moss
+      metalness: 0.0,
     }),
     rock: std({
       color: 0x45495e,
       bumpMap: PBR.ground.bumpMap,
-      bumpScale: 0.35,
-      roughness: 0.9,
-      metalness: 0.05,
+      bumpScale: 0.16,
+      roughness: 0.94,
+      metalness: 0.0,
       flatShading: true,
     }),
-    spire: std({ color: 0x35394f, roughness: 0.88, metalness: 0.07, flatShading: true }),
+    spire: std({ color: 0x35394f, roughness: 0.93, metalness: 0.0, flatShading: true }),
     islandTop: std({
       color: 0x263528,
       map: PBR.ground.map,
       bumpMap: PBR.ground.bumpMap,
-      bumpScale: 0.3,
+      bumpScale: 0.16,
       roughnessMap: PBR.ground.roughnessMap,
       roughness: 1.0,
       metalness: 0.0,
     }),
-    tree: std({ color: 0x2c2019, bumpMap: PBR.broomWood.bumpMap, bumpScale: 0.14, roughness: 0.9, metalness: 0.02 }),
+    tree: std({ color: 0x2c2019, bumpMap: PBR.broomWood.bumpMap, bumpScale: 0.1, roughness: 0.94, metalness: 0.0 }),
     tombstone: std({
       color: 0x707790,
       map: PBR.castleStone.map,
       bumpMap: PBR.castleStone.bumpMap,
-      bumpScale: 0.14,
-      roughness: 0.88,
-      metalness: 0.05,
+      bumpScale: 0.1,
+      roughness: 0.92,
+      metalness: 0.0,
     }),
-    fenceWood: std({ color: 0x3b2a20, roughness: 0.9, metalness: 0.02 }),
+    fenceWood: std({ color: 0x3b2a20, roughness: 0.95, metalness: 0.0 }),
     castle: {
       stone: std({
         color: 0x9aa3be,
         map: PBR.castleStone.map,
         bumpMap: PBR.castleStone.bumpMap,
-        bumpScale: 0.32,
+        bumpScale: 0.2,
         roughnessMap: PBR.castleStone.roughnessMap,
-        roughness: 1.0,
-        metalness: 0.06,
+        roughness: 1.0, // strictly matte 0.87–0.97
+        metalness: 0.0,
       }),
       trim: std({
         color: 0x5c637e,
         map: PBR.castleStone.map,
         bumpMap: PBR.castleStone.bumpMap,
-        bumpScale: 0.22,
+        bumpScale: 0.15,
         roughnessMap: PBR.castleStone.roughnessMap,
-        roughness: 0.95,
-        metalness: 0.12,
+        roughness: 1.0,
+        metalness: 0.02,
+        polygonOffset: true,
+        polygonOffsetFactor: -0.5,
+        polygonOffsetUnits: -0.5,
       }),
       roof: std({
-        color: 0x8094c8,
+        color: 0x7b8ec0,
         map: PBR.castleRoof.map,
         bumpMap: PBR.castleRoof.bumpMap,
-        bumpScale: 0.24,
+        bumpScale: 0.16,
         roughnessMap: PBR.castleRoof.roughnessMap,
-        roughness: 1.0,
-        metalness: 0.24,
+        roughness: 1.0, // soft 0.72–0.88 satin slate, zero sharp specular stripes
+        metalness: 0.06,
       }),
-      iron: std({ color: 0x343a48, roughness: 0.3, metalness: 0.86 }),
-      windowDark: std({ color: 0x141726, roughness: 0.32, metalness: 0.28 }),
-      glow: glow(0xffd284, 0xff9828, 1.95),
-      rockBase: std({ color: 0x3c4054, roughness: 0.9, metalness: 0.05, flatShading: true }),
+      iron: std({ color: 0x343a48, roughness: 0.52, metalness: 0.62, envMapIntensity: 0.2 }),
+      windowDark: std({
+        color: 0x141726,
+        roughness: 0.55,
+        metalness: 0.08,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      }),
+      glow: glow(0xffe096, 0xffae34, 2.55, {
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      }),
+      rockBase: std({ color: 0x3c4054, roughness: 0.94, metalness: 0.0, flatShading: true }),
     },
-    pumpkin: std({ color: 0xea6412, roughness: 0.72, metalness: 0.04, emissive: 0x260900 }),
-    pumpkinFace: glow(0xffeb8a, 0xffa018, 2.1),
-    pumpkinStem: std({ color: 0x3b5022, roughness: 0.86 }),
-    pumpkinBase: std({ color: 0x140e0e, roughness: 0.92 }),
+    pumpkin: std({ color: 0xe66212, roughness: 0.86, metalness: 0.0, emissive: 0x340c00, emissiveIntensity: 0.7 }),
+    // Strong warm candle-amber inner glow clearly passing Bloom threshold (0.96) on ALL pumpkins (near & far)
+    pumpkinFace: glow(0xfff2a2, 0xffb830, 3.15, {
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    }),
+    pumpkinStem: std({ color: 0x3b5022, roughness: 0.92, metalness: 0.0 }),
+    pumpkinBase: std({ color: 0x140e0e, roughness: 0.96, metalness: 0.0 }),
     ghost: std({
-      color: 0xd0ecff, emissive: 0x458ad0, emissiveIntensity: 0.38, roughness: 0.72, metalness: 0.04,
-      transparent: true, opacity: 0.44, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
+      color: 0xd0ecff, emissive: 0x458ad0, emissiveIntensity: 0.26, roughness: 0.85, metalness: 0.0,
+      transparent: true, opacity: 0.42, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
     }),
     ghostTrail: std({
-      color: 0x94d0ff, emissive: 0x3d82cc, emissiveIntensity: 0.32, roughness: 0.76,
-      transparent: true, opacity: 0.22, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
+      color: 0x94d0ff, emissive: 0x3d82cc, emissiveIntensity: 0.22, roughness: 0.88, metalness: 0.0,
+      transparent: true, opacity: 0.2, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true,
     }),
-    ghostHoodInner: std({ color: 0x091224, roughness: 0.9, transparent: true, opacity: 0.32, depthWrite: false }),
-    ghostCore: glow(0x9be8ff, 0x5cc8ff, 1.45, { transparent: true, opacity: 0.55, depthWrite: false }),
+    ghostHoodInner: std({ color: 0x091224, roughness: 0.95, metalness: 0.0, transparent: true, opacity: 0.32, depthWrite: false }),
+    ghostCore: glow(0x9be8ff, 0x5cc8ff, 1.85, { transparent: true, opacity: 0.52, depthWrite: false }),
     ghostEye: (() => {
       const m = new THREE.MeshBasicMaterial({
         color: new THREE.Color(0xc8ffff).multiplyScalar(1.75),
@@ -947,119 +991,123 @@ function createMaterials() {
       return m;
     })(),
     witch: {
-      // Fitted deep burgundy-violet tunic (distinct contrast against darker cape & leather belt)
+      // Fitted burgundy-violet tunic (matte cloth, zero shiny patches)
       tunic: std({
-        color: 0x8f2c64,
+        color: 0x7e2a5c,
         map: PBR.witchCloth.map,
         bumpMap: PBR.witchCloth.bumpMap,
-        bumpScale: 0.045,
+        bumpScale: 0.03,
         roughnessMap: PBR.witchCloth.roughnessMap,
         roughness: 1.0,
-        metalness: 0.04,
-        emissive: 0x1e0816,
+        metalness: 0.0,
+        emissive: 0x190814,
       }),
-      // Shoulder-pinned flowing midnight-plum cape with fine woven cloth PBR
-      cape: std({
-        color: 0x3b1a5c,
-        map: PBR.witchCloth.map,
-        bumpMap: PBR.witchCloth.bumpMap,
-        bumpScale: 0.05,
-        roughnessMap: PBR.witchCloth.roughnessMap,
-        roughness: 1.0,
-        metalness: 0.04,
-        emissive: 0x0e061a,
-        side: THREE.DoubleSide,
-      }),
-      scarf: std({
-        color: 0xd85d22,
+      // Wide flowing dark-purple shoulder cape (slightly lighter than night backdrop + subtle cool lunar rim)
+      cape: applyLunarRim(std({
+        color: 0x5a3488,
         map: PBR.witchCloth.map,
         bumpMap: PBR.witchCloth.bumpMap,
         bumpScale: 0.035,
         roughnessMap: PBR.witchCloth.roughnessMap,
-        roughness: 0.95,
-        metalness: 0.03,
-        emissive: 0x220a02,
+        roughness: 1.0,
+        metalness: 0.0,
+        emissive: 0x1c1436,
+        emissiveIntensity: 0.72,
         side: THREE.DoubleSide,
-      }),
-      skin: std({ color: 0xa2c890, roughness: 0.72, emissive: 0x0d170a }),
-      hat: std({
-        color: 0x2b1b42,
+      }), 0.56),
+      scarf: std({
+        color: 0xd65e24,
         map: PBR.witchCloth.map,
         bumpMap: PBR.witchCloth.bumpMap,
-        bumpScale: 0.05,
+        bumpScale: 0.025,
         roughnessMap: PBR.witchCloth.roughnessMap,
         roughness: 1.0,
-        metalness: 0.05,
-        emissive: 0x0c0616,
+        metalness: 0.0,
+        emissive: 0x200a02,
+        side: THREE.DoubleSide,
       }),
-      band: std({ color: 0xc23870, roughness: 0.54, metalness: 0.1, emissive: 0x260816 }),
-      gold: std({ color: 0xf4c236, roughness: 0.22, metalness: 0.88, emissive: 0x201502 }),
-      // Warm dark-auburn copper hair contrasting clearly against the blue sky & dark cloak
-      hair: std({ color: 0xa83e1c, roughness: 0.58, metalness: 0.08, emissive: 0x220b04 }),
-      stocking: std({ color: 0x623984, map: PBR.witchCloth.map, roughness: 0.82, metalness: 0.02, emissive: 0x12091c }),
+      skin: std({ color: 0xa0c68e, roughness: 0.85, metalness: 0.0, emissive: 0x0b1408 }),
+      hat: applyLunarRim(std({
+        color: 0x352254,
+        map: PBR.witchCloth.map,
+        bumpMap: PBR.witchCloth.bumpMap,
+        bumpScale: 0.035,
+        roughnessMap: PBR.witchCloth.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.0,
+        emissive: 0x100a20,
+      }), 0.42),
+      band: std({ color: 0xb8386a, roughness: 0.82, metalness: 0.0, emissive: 0x1e0610 }),
+      // Muted metallic gold (belt/hat buckles — zero emissive glare)
+      gold: std({ color: 0xd2a43a, roughness: 0.44, metalness: 0.65, envMapIntensity: 0.25 }),
+      // Subtle matte antique brass for boot buckles so they never distract or glow
+      bootBuckle: std({ color: 0x947638, roughness: 0.66, metalness: 0.42, envMapIntensity: 0.15 }),
+      // Smooth flowing auburn-copper hair (matte silk, no plastic streaks)
+      hair: std({ color: 0x96391c, roughness: 0.82, metalness: 0.0, emissive: 0x180703 }),
+      stocking: std({ color: 0x563276, map: PBR.witchCloth.map, roughness: 0.92, metalness: 0.0, emissive: 0x0e0716 }),
       // Matte dark-brown leather for boots, belt & broom straps
       leather: std({
-        color: 0x543626,
+        color: 0x482f22,
         map: PBR.witchLeather.map,
         bumpMap: PBR.witchLeather.bumpMap,
-        bumpScale: 0.045,
+        bumpScale: 0.03,
         roughnessMap: PBR.witchLeather.roughnessMap,
         roughness: 1.0,
-        metalness: 0.08,
-        emissive: 0x110905,
+        metalness: 0.02,
+        emissive: 0x0c0704,
       }),
-      // Dark lacquered wooden broomstick with wood fiber PBR
+      // Matte-oiled grained dark broomstick wood (0.85–0.96, zero glare blobs)
       wood: std({
-        color: 0xa6744c,
+        color: 0x9c6c46,
         map: PBR.broomWood.map,
         bumpMap: PBR.broomWood.bumpMap,
-        bumpScale: 0.04,
+        bumpScale: 0.028,
         roughnessMap: PBR.broomWood.roughnessMap,
         roughness: 1.0,
-        metalness: 0.06,
+        metalness: 0.0,
       }),
-      // Warm dry straw / ochre tones (#9c7138 → #5a3d1c) — zero olive/green cast under moonlight!
+      // Warm dry straw / ochre tones (#9c7138 → #5a3d1c, strictly matte 0.87–0.97)
       strawLight: std({
         color: 0x9c7138,
         map: PBR.broomStraw.map,
         bumpMap: PBR.broomStraw.bumpMap,
-        bumpScale: 0.04,
+        bumpScale: 0.03,
         roughnessMap: PBR.broomStraw.roughnessMap,
         roughness: 1.0,
-        metalness: 0.02,
-        emissive: 0x180b02,
+        metalness: 0.0,
+        emissive: 0x160a02,
       }),
       strawMid: std({
         color: 0x7b5325,
         map: PBR.broomStraw.map,
         bumpMap: PBR.broomStraw.bumpMap,
-        bumpScale: 0.04,
+        bumpScale: 0.03,
         roughnessMap: PBR.broomStraw.roughnessMap,
         roughness: 1.0,
-        metalness: 0.02,
-        emissive: 0x120802,
+        metalness: 0.0,
+        emissive: 0x110702,
       }),
       strawDark: std({
         color: 0x5a3d1c,
         map: PBR.broomStraw.map,
         bumpMap: PBR.broomStraw.bumpMap,
-        bumpScale: 0.035,
+        bumpScale: 0.025,
         roughnessMap: PBR.broomStraw.roughnessMap,
         roughness: 1.0,
-        metalness: 0.02,
-        emissive: 0x0c0501,
+        metalness: 0.0,
+        emissive: 0x0b0501,
       }),
-      metal: std({ color: 0x3b4150, roughness: 0.28, metalness: 0.88 }),
+      metal: std({ color: 0x3b4150, roughness: 0.48, metalness: 0.68, envMapIntensity: 0.2 }),
       eye: glow(0xd7ff6a, 0xa8ff30, 1.55),
-      lanternGlow: glow(0xfff4cc, 0xffa430, 2.55),
+      lanternGlow: glow(0xfff6d2, 0xffb840, 2.65),
     },
     candy: CONFIG.candyColors.map((c) => {
       const m = std({
         color: c,
         emissive: c,
-        emissiveIntensity: 1.45,
-        roughness: 0.22,
-        metalness: 0.16,
+        emissiveIntensity: 2.05,
+        roughness: 0.34,
+        metalness: 0.08,
         toneMapped: false,
       });
       m.userData.bloom = true;
@@ -1067,9 +1115,9 @@ function createMaterials() {
     }),
     candyRing: CONFIG.candyColors.map((c) => {
       const m = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(c).multiplyScalar(1.3),
+        color: new THREE.Color(c).multiplyScalar(1.22),
         transparent: true,
-        opacity: 0.62,
+        opacity: 0.52,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
         toneMapped: false,
@@ -1077,14 +1125,14 @@ function createMaterials() {
       m.userData.bloom = true;
       return m;
     }),
-    candyWhite: std({ color: 0xf4efff, emissive: 0xc2b0f0, emissiveIntensity: 0.55, roughness: 0.26, metalness: 0.08 }),
-    candyStick: std({ color: 0xeae4f2, roughness: 0.34, metalness: 0.06 }),
-    candyMiniPumpkin: glow(0xff9224, 0xff6200, 1.45),
+    candyWhite: std({ color: 0xf4efff, emissive: 0xc2b0f0, emissiveIntensity: 0.45, roughness: 0.38, metalness: 0.04 }),
+    candyStick: std({ color: 0xeae4f2, roughness: 0.45, metalness: 0.02 }),
+    candyMiniPumpkin: glow(0xffa432, 0xff7c14, 2.15),
     candyMiniRing: (() => {
       const m = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(0xffb845).multiplyScalar(1.32),
+        color: new THREE.Color(0xffb845).multiplyScalar(1.24),
         transparent: true,
-        opacity: 0.64,
+        opacity: 0.54,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
         toneMapped: false,
@@ -1184,7 +1232,7 @@ function buildTerrainMesh() {
 }
 
 /* =============================================================================
- * 5. SKY — GLSL night gradient dome (BackSide), round additive stars, crisp moon
+ * 5. SKY — deep midnight gradient dome (BackSide), crisp soft white stars, clean moon
  * ===========================================================================*/
 function buildSky() {
   const group = new THREE.Group();
@@ -1220,13 +1268,13 @@ function buildSky() {
       void main() {
         vec3 d = normalize(vDir);
         float h = d.y;
-        // Deep blue zenith -> rich indigo mid -> purple-indigo horizon -> seamless fog blend below 0
-        vec3 col = mix(uHorizon, uMid, smoothstep(0.02, 0.28, h));
-        col = mix(col, uZenith, smoothstep(0.22, 0.78, h));
-        col = mix(uFog, col, smoothstep(-0.04, 0.08, h));
-        // Subtle cool moonlit atmospheric scatter kept well below bloom threshold
+        // Deep midnight-blue zenith -> dark indigo mid -> muted purple-indigo horizon -> seamless fog
+        vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.17, h));
+        col = mix(col, uZenith, smoothstep(0.14, 0.56, h));
+        col = mix(uFog, col, smoothstep(-0.04, 0.06, h));
+        // Tight localized lunar atmospheric glow (keeps upper sky rich dark midnight blue)
         float moonDot = max(dot(d, normalize(uMoonDir)), 0.0);
-        col += vec3(0.08, 0.11, 0.22) * pow(moonDot, 8.0) * smoothstep(-0.05, 0.1, h);
+        col += vec3(0.032, 0.046, 0.10) * pow(moonDot, 22.0) * smoothstep(-0.02, 0.08, h);
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -1237,24 +1285,25 @@ function buildSky() {
   domeMesh.renderOrder = -10;
   group.add(domeMesh);
 
-  // Round soft stars in 3 size/opacity layers with AdditiveBlending & moon-halo exclusion zone
+  // Soft crisp white stars in 3 size/opacity layers with generous 25° clean zone around the moon
   const moonDir = CONFIG.sky.moonDir;
-  const CLEAR_COS = Math.cos(THREE.MathUtils.degToRad(21));
+  const CLEAR_COS = Math.cos(THREE.MathUtils.degToRad(25));
   const v = new THREE.Vector3(), starCol = new THREE.Color();
   const layers = [
-    { count: 1050, size: 2.6, opacity: 0.48, minL: 0.30, maxL: 0.62 },
-    { count: 520,  size: 4.1, opacity: 0.72, minL: 0.48, maxL: 0.76 },
-    { count: 160,  size: 5.8, opacity: 0.84, minL: 0.62, maxL: 0.82 },
+    { count: 1100, size: 2.5, opacity: 0.56, minL: 0.48, maxL: 0.72 },
+    { count: 540,  size: 3.9, opacity: 0.80, minL: 0.65, maxL: 0.84 },
+    { count: 170,  size: 5.4, opacity: 0.92, minL: 0.76, maxL: 0.88 },
   ];
   for (const lay of layers) {
     const sp = new Float32Array(lay.count * 3), sc = new Float32Array(lay.count * 3);
     let filled = 0, guard = 0;
     while (filled < lay.count && guard++ < lay.count * 4) {
-      v.set(rand(-1, 1), rand(0.05, 1), rand(-1, 1)).normalize();
+      v.set(rand(-1, 1), rand(0.06, 1), rand(-1, 1)).normalize();
       if (v.dot(moonDir) > CLEAR_COS) continue;
       sp.set([v.x * 1000, v.y * 1000, v.z * 1000], filled * 3);
       const bright = rand(lay.minL, lay.maxL);
-      starCol.setHSL(rand(0.56, 0.72), rand(0.08, 0.32), bright);
+      // Soft clean white stars with minimal cool tint so they sparkle crisply against deep indigo sky
+      starCol.setHSL(rand(0.58, 0.66), rand(0.0, 0.08), bright);
       sc.set([starCol.r, starCol.g, starCol.b], filled * 3);
       filled++;
     }
@@ -1276,17 +1325,17 @@ function buildSky() {
     group.add(pts);
   }
 
-  // Huge pale moon on the horizon + soft cool halo (calibrated below bloom threshold so craters stay sharp)
+  // Huge pale moon + compact clean halo (explicit depthWrite: false & renderOrder, zero edge speckles)
   const moonPos = moonDir.clone().multiplyScalar(900);
   const halo = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: glowTexture, color: 0x7b96e8, fog: false,
-    transparent: true, opacity: 0.42, depthWrite: false, blending: THREE.AdditiveBlending,
+    map: glowTexture, color: 0x6a84d6, fog: false,
+    transparent: true, opacity: 0.28, depthWrite: false, blending: THREE.AdditiveBlending,
   }));
-  halo.position.copy(moonPos); halo.scale.setScalar(500); halo.renderOrder = -8;
+  halo.position.copy(moonDir).multiplyScalar(904); halo.scale.setScalar(320); halo.renderOrder = -8;
   const moon = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: makeMoonTexture(), color: 0xdad2bc, fog: false, depthWrite: false,
+    map: makeMoonTexture(), color: 0xd8d0bc, fog: false, transparent: true, depthWrite: false,
   }));
-  moon.position.copy(moonPos); moon.scale.setScalar(172); moon.renderOrder = -7;
+  moon.position.copy(moonPos); moon.scale.setScalar(170); moon.renderOrder = -7;
   group.add(halo, moon);
   return group;
 }
@@ -1295,8 +1344,8 @@ function buildSky() {
  * 6. LIGHTING — cool blue-violet moon & rim fill vs warm amber lantern/windows/pumpkins
  * ===========================================================================*/
 function buildLights() {
-  const hemi = new THREE.HemisphereLight(0x5a74cc, 0x1d132e, 0.82);
-  const moon = new THREE.DirectionalLight(0xb2ccff, 1.95);
+  const hemi = new THREE.HemisphereLight(0x5a74cc, 0x1b122c, 0.78);
+  const moon = new THREE.DirectionalLight(0xb2ccff, 1.85);
   moon.castShadow = true;
   const S = CONFIG.shadows;
   moon.shadow.mapSize.set(S.mapSize, S.mapSize);
@@ -1304,12 +1353,13 @@ function buildLights() {
     left: -S.extent, right: S.extent, top: S.extent, bottom: -S.extent, near: 1, far: 700,
   });
   moon.shadow.camera.updateProjectionMatrix();
-  moon.shadow.normalBias = 0.05;
-  moon.shadow.bias = -0.0005;
+  // Normal bias sized cleanly for 1024 shadow texels to eliminate shadow-acne striping
+  moon.shadow.normalBias = 0.16;
+  moon.shadow.bias = -0.0008;
 
-  // Cool violet-blue rim/counter-fill light sculpting castle relief & witch silhouette from behind
+  // Cool violet-blue rim/counter-fill light sculpting castle relief & witch cape silhouette from behind
   const rimDir = new THREE.Vector3(0.68, 0.44, 0.6).normalize();
-  const rim = new THREE.DirectionalLight(0x6e85ee, 0.92);
+  const rim = new THREE.DirectionalLight(0x748ef5, 0.96);
   rim.position.copy(rimDir).multiplyScalar(300);
 
   scene.add(hemi, moon, moon.target, rim);
@@ -1397,18 +1447,18 @@ function buildCastle(site, merlonMatrices) {
       return placed(geo, wx, y + ly, wz, rx, angle + ry, rz);
     };
     const paneList = lit ? parts.glow : parts.windowDark;
-    paneList.push(placeLocal(new THREE.BoxGeometry(w * 0.88, h * 0.74, 0.16), 0, 0, 0.07));
-    paneList.push(placeLocal(new THREE.ConeGeometry(w * 0.62, h * 0.44, 4), 0, h * 0.56, 0.07, 0, Math.PI / 4, 0));
+    paneList.push(placeLocal(new THREE.BoxGeometry(w * 0.88, h * 0.74, 0.14), 0, 0, 0.14));
+    paneList.push(placeLocal(new THREE.ConeGeometry(w * 0.62, h * 0.44, 4), 0, h * 0.56, 0.14, 0, Math.PI / 4, 0));
     // Heavy stone sill, recessed jambs, and steep pointed arch hood
-    parts.trim.push(placeLocal(new THREE.BoxGeometry(w * 1.28, 0.28, 0.56), 0, -h * 0.39, 0.2));
+    parts.trim.push(placeLocal(new THREE.BoxGeometry(w * 1.28, 0.28, 0.56), 0, -h * 0.39, 0.24));
     for (const s of [-1, 1]) {
-      parts.trim.push(placeLocal(new THREE.BoxGeometry(0.24, h * 0.8, 0.5), s * (w * 0.52), 0.02, 0.18));
-      parts.trim.push(placeLocal(new THREE.BoxGeometry(0.22, h * 0.54, 0.52), s * (w * 0.26), h * 0.57, 0.19, 0, 0, s * 0.53));
+      parts.trim.push(placeLocal(new THREE.BoxGeometry(0.24, h * 0.8, 0.5), s * (w * 0.52), 0.02, 0.22));
+      parts.trim.push(placeLocal(new THREE.BoxGeometry(0.22, h * 0.54, 0.52), s * (w * 0.26), h * 0.57, 0.23, 0, 0, s * 0.53));
     }
-    // Bold gothic window mullions (переплёты) clearly readable from distance
-    parts.trim.push(placeLocal(new THREE.BoxGeometry(0.11, h * 0.96, 0.22), 0, h * 0.12, 0.17));
-    parts.trim.push(placeLocal(new THREE.BoxGeometry(w * 0.88, 0.11, 0.22), 0, h * 0.22, 0.17));
-    parts.trim.push(placeLocal(new THREE.BoxGeometry(w * 0.88, 0.11, 0.22), 0, -h * 0.08, 0.17));
+    // Bold gothic window mullions cleanly in front of panes (zero coplanar overlap)
+    parts.trim.push(placeLocal(new THREE.BoxGeometry(0.11, h * 0.96, 0.12), 0, h * 0.12, 0.26));
+    parts.trim.push(placeLocal(new THREE.BoxGeometry(w * 0.88, 0.11, 0.12), 0, h * 0.22, 0.26));
+    parts.trim.push(placeLocal(new THREE.BoxGeometry(w * 0.88, 0.11, 0.12), 0, -h * 0.08, 0.26));
   }
 
   /** Corbeled projecting stone balcony with gothic balustrade & glowing tall doors. */
@@ -2127,9 +2177,12 @@ function buildFloatingIslands(treeGeoVariant, pumpkinGeos, headstoneGeo) {
       const pGrp = new THREE.Group();
       pGrp.position.set(cfg.r * 0.34, topY + 0.6 * ps, cfg.r * 0.22);
       pGrp.scale.setScalar(ps);
-      pGrp.rotation.y = Math.atan2(-cfg.x, 40 - cfg.z) - yaw;
+      pGrp.rotation.y = Math.atan2(-cfg.x, 54 - cfg.z) - yaw;
       pGrp.add(new THREE.Mesh(pumpkinGeos.body, MAT.pumpkin));
-      pGrp.add(new THREE.Mesh(pumpkinGeos.face, MAT.pumpkinFace));
+      const pFace = new THREE.Mesh(pumpkinGeos.face, MAT.pumpkinFace);
+      pFace.castShadow = false;
+      pFace.receiveShadow = false;
+      pGrp.add(pFace);
       pGrp.add(new THREE.Mesh(pumpkinGeos.stem, MAT.pumpkinStem));
       root.add(pGrp);
     }
@@ -2539,13 +2592,46 @@ function buildPumpkinGeometries() {
   mouth.lineTo(-0.4, bot(-0.4));
   mouth.closePath();
 
-  const face = mergeAndDispose([eyeL, eyeR, nose, mouth].map((s) => new THREE.ShapeGeometry(s, 6)));
-  const fp = face.attributes.position;
-  for (let i = 0; i < fp.count; i++) {
-    const x = fp.getX(i), y = fp.getY(i);
-    deform(v.set(x, y, Math.sqrt(Math.max(0, 1 - x * x - y * y)))).multiplyScalar(1.016);
-    fp.setXYZ(i, v.x, v.y, v.z);
+  const rawFace = mergeAndDispose([eyeL, eyeR, nose, mouth].map((s) => new THREE.ShapeGeometry(s, 6)));
+  const flatFace = rawFace.index ? rawFace.toNonIndexed() : rawFace;
+  // Subdivide 2D face triangles twice so curved glowing eyes/mouth hug every pumpkin rib with zero chord clipping
+  let verts = Float32Array.from(flatFace.attributes.position.array);
+  if (flatFace !== rawFace) flatFace.dispose();
+  rawFace.dispose();
+  for (let pass = 0; pass < 2; pass++) {
+    const triCount = verts.length / 9;
+    const next = new Float32Array(triCount * 4 * 9);
+    let o = 0;
+    for (let t = 0; t < triCount; t++) {
+      const k = t * 9;
+      const ax = verts[k], ay = verts[k + 1];
+      const bx = verts[k + 3], by = verts[k + 4];
+      const cx = verts[k + 6], cy = verts[k + 7];
+      const abx = (ax + bx) * 0.5, aby = (ay + by) * 0.5;
+      const bcx = (bx + cx) * 0.5, bcy = (by + cy) * 0.5;
+      const cax = (cx + ax) * 0.5, cay = (cy + ay) * 0.5;
+      next[o++] = ax;  next[o++] = ay;  next[o++] = 0;
+      next[o++] = abx; next[o++] = aby; next[o++] = 0;
+      next[o++] = cax; next[o++] = cay; next[o++] = 0;
+      next[o++] = abx; next[o++] = aby; next[o++] = 0;
+      next[o++] = bx;  next[o++] = by;  next[o++] = 0;
+      next[o++] = bcx; next[o++] = bcy; next[o++] = 0;
+      next[o++] = cax; next[o++] = cay; next[o++] = 0;
+      next[o++] = bcx; next[o++] = bcy; next[o++] = 0;
+      next[o++] = cx;  next[o++] = cy;  next[o++] = 0;
+      next[o++] = abx; next[o++] = aby; next[o++] = 0;
+      next[o++] = bcx; next[o++] = bcy; next[o++] = 0;
+      next[o++] = cax; next[o++] = cay; next[o++] = 0;
+    }
+    verts = next;
   }
+  for (let i = 0; i < verts.length; i += 3) {
+    const x = verts[i], y = verts[i + 1];
+    deform(v.set(x, y, Math.sqrt(Math.max(0.0001, 1 - x * x - y * y)))).multiplyScalar(1.028);
+    verts[i] = v.x; verts[i + 1] = v.y; verts[i + 2] = v.z;
+  }
+  const face = new THREE.BufferGeometry();
+  face.setAttribute("position", new THREE.BufferAttribute(verts, 3));
   face.computeVertexNormals();
 
   const stemCurve = new THREE.CatmullRomCurve3([
@@ -2581,8 +2667,10 @@ function buildPumpkins(extraSpots, geos) {
     // 2× bigger than before so carved glowing faces read boldly from the sky
     const s = sp.y < 0 ? rand(3.4, 4.6) : rand(1.55, 3.05);
     const x = sp.x, z = sp.z;
+    const isNear = i < 5 || (Math.abs(x) < 42 && z > -24 && z < 48);
+    const yawSpread = isNear ? 0.2 : 0.44;
     dummy.position.set(x, Terrain.heightAt(x, z) + 0.64 * s, z);
-    dummy.rotation.set(rand(-0.07, 0.07), Math.atan2(-x, 40 - z) + rand(-0.45, 0.45), rand(-0.07, 0.07));
+    dummy.rotation.set(rand(-0.05, 0.05), Math.atan2(-x, 54 - z) + rand(-yawSpread, yawSpread), rand(-0.05, 0.05));
     dummy.scale.setScalar(s);
     dummy.updateMatrix();
     body.setMatrixAt(i, dummy.matrix);
@@ -2594,7 +2682,7 @@ function buildPumpkins(extraSpots, geos) {
   group.name = "pumpkins";
   for (const m of [body, face, stem, base]) {
     m.castShadow = m !== face && m !== base;
-    m.receiveShadow = true;
+    m.receiveShadow = m !== face;
     m.computeBoundingSphere();
     group.add(m);
   }
@@ -2648,11 +2736,11 @@ class Witch {
       new THREE.Vector3(-0.02, -0.05, 0.36), // behind rider hips
       new THREE.Vector3(0, -0.07, -0.34),    // under saddle / between thighs
       new THREE.Vector3(0.02, 0.04, -1.24),  // smooth grip rise under hands
-      new THREE.Vector3(-0.02, 0.32, -2.38), // upturned gnarled prow
+      new THREE.Vector3(-0.02, 0.36, -2.72), // extended upturned gnarled prow tip
     ]);
-    const stickRad = (t) => lerp(0.088, 0.062, t) * (1 + 0.05 * Math.sin(t * Math.PI * 6));
-    add(taperedTube(broomCurve, 26, stickRad, null, 10, true), W.wood);
-    add(placed(new THREE.DodecahedronGeometry(0.084, 0), -0.02, 0.33, -2.4, 0.2, 0.6, 0.1), W.wood);
+    const stickRad = (t) => lerp(0.088, 0.060, t) * (1 + 0.05 * Math.sin(t * Math.PI * 6));
+    add(taperedTube(broomCurve, 28, stickRad, null, 10, true), W.wood);
+    add(placed(new THREE.DodecahedronGeometry(0.08, 0), -0.02, 0.37, -2.74, 0.2, 0.6, 0.1), W.wood);
 
     // Forged dark metal clamp ring + tight dark matte leather straps & crisscross lashing
     const metalClamp = mergeAndDispose([
@@ -2801,32 +2889,28 @@ class Witch {
     add(placed(new THREE.ConeGeometry(0.044, 0.19, 6), 0, -0.03, -0.24, -Math.PI / 2 - 0.32), W.skin, head);
     for (const s of [-1, 1]) add(placed(new THREE.SphereGeometry(0.03, 8, 6), s * 0.08, 0.04, -0.19), W.eye, head);
 
-    // 4. Visible Flowing Auburn-Copper Hair Strands (curved TubeGeometry streaming out from under hat)
+    // 4. Smooth Long Flowing Auburn-Copper Hair Locks (tucked cleanly under rear hat crown, zero spiky curls)
     this.hairPivot = new THREE.Group();
-    this.hairPivot.position.set(0, 0.05, 0.13);
+    this.hairPivot.position.set(0, -0.01, 0.11);
     head.add(this.hairPivot);
     const hairSpecs = [
-      { x: 0.0,   y: 0.03, z: 0.06, len: 0.92, spread: 0.0,   curl: 0.14, r: 0.052 },
-      { x: -0.09, y: 0.02, z: 0.05, len: 0.88, spread: -0.16, curl: 0.12, r: 0.048 },
-      { x: 0.09,  y: 0.02, z: 0.05, len: 0.86, spread: 0.16,  curl: 0.11, r: 0.048 },
-      { x: -0.17, y: 0.0,  z: 0.02, len: 0.82, spread: -0.28, curl: 0.16, r: 0.045 },
-      { x: 0.17,  y: 0.0,  z: 0.02, len: 0.80, spread: 0.28,  curl: 0.15, r: 0.045 },
-      { x: -0.21, y: -0.03, z: -0.04, len: 0.72, spread: -0.34, curl: 0.12, r: 0.04 },
-      { x: 0.21,  y: -0.03, z: -0.04, len: 0.74, spread: 0.34,  curl: 0.14, r: 0.04 },
-      { x: -0.05, y: 0.05, z: 0.08, len: 0.76, spread: -0.08, curl: -0.08, r: 0.042 },
-      { x: 0.06,  y: 0.05, z: 0.08, len: 0.78, spread: 0.09,  curl: -0.06, r: 0.042 },
-      { x: -0.13, y: -0.02, z: 0.04, len: 0.68, spread: -0.22, curl: -0.1,  r: 0.038 },
-      { x: 0.13,  y: -0.02, z: 0.04, len: 0.66, spread: 0.22,  curl: -0.09, r: 0.038 },
+      { x: -0.035, y:  0.01, z: 0.03, len: 1.38, spread: -0.05, drop: 0.46, wave:  0.04, r: 0.058 },
+      { x:  0.035, y:  0.01, z: 0.03, len: 1.34, spread:  0.05, drop: 0.44, wave: -0.04, r: 0.058 },
+      { x: -0.105, y: -0.01, z: 0.02, len: 1.24, spread: -0.11, drop: 0.48, wave:  0.05, r: 0.052 },
+      { x:  0.105, y: -0.01, z: 0.02, len: 1.22, spread:  0.11, drop: 0.46, wave: -0.05, r: 0.052 },
+      { x: -0.155, y: -0.03, z: 0.00, len: 1.08, spread: -0.15, drop: 0.50, wave:  0.04, r: 0.044 },
+      { x:  0.155, y: -0.03, z: 0.00, len: 1.06, spread:  0.15, drop: 0.48, wave: -0.04, r: 0.044 },
     ];
     hairSpecs.forEach((hs, idx) => {
       const curve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(hs.x, hs.y, hs.z),
-        new THREE.Vector3(hs.x + hs.spread * 0.45, hs.y - hs.len * 0.18, hs.z + hs.len * 0.38),
-        new THREE.Vector3(hs.x + hs.spread * 0.92, hs.y - hs.len * 0.30 + hs.curl * 0.4, hs.z + hs.len * 0.74),
-        new THREE.Vector3(hs.x + hs.spread * 1.15, hs.y - hs.len * 0.22 + hs.curl, hs.z + hs.len),
+        new THREE.Vector3(hs.x + hs.spread * 0.35, hs.y - hs.drop * 0.38, hs.z + hs.len * 0.28),
+        new THREE.Vector3(hs.x + hs.spread * 0.72 + hs.wave, hs.y - hs.drop * 0.72, hs.z + hs.len * 0.64),
+        new THREE.Vector3(hs.x + hs.spread * 0.95 - hs.wave * 0.5, hs.y - hs.drop * 0.84, hs.z + hs.len * 0.88),
+        new THREE.Vector3(hs.x + hs.spread * 1.08, hs.y - hs.drop * 0.78, hs.z + hs.len),
       ]);
-      const lock = add(taperedTube(curve, 8, hs.r, 0.011, 6, true), W.hair, this.hairPivot);
-      this.hairLocks.push({ mesh: lock, phase: idx * 0.85, baseRotX: 0, baseRotY: 0 });
+      const lock = add(taperedTube(curve, 14, hs.r, 0.014, 7, true), W.hair, this.hairPivot);
+      this.hairLocks.push({ mesh: lock, phase: idx * 0.95, baseRotX: 0, baseRotY: 0 });
     });
 
     // 5. Pointed Gothic Witch Hat (wide undulating brim, bent crooked crown, crimson-purple ribbon & gold buckle)
@@ -2890,10 +2974,10 @@ class Witch {
     torso.updateMatrix();
     for (const s of [-1, 1]) {
       const sh = new THREE.Vector3(s * 0.34, 0.80, 0.0).applyMatrix4(torso.matrix);
-      // Elbows flared visibly outward (±0.54) so both arms read cleanly outside the cape from behind!
-      const el = new THREE.Vector3(s * 0.54, 0.50, s < 0 ? -0.56 : -0.64);
+      // Elbows flared visibly outward so both arms read cleanly gripping the broomstick
+      const el = new THREE.Vector3(s * 0.52, 0.50, s < 0 ? -0.56 : -0.64);
       // Hands snap directly onto the curved wooden broomstick shaft
-      const gripPt = broomCurve.getPointAt(s < 0 ? 0.67 : 0.74);
+      const gripPt = broomCurve.getPointAt(s < 0 ? 0.62 : 0.69);
       const hd = new THREE.Vector3(gripPt.x + s * 0.072, gripPt.y + 0.025, gripPt.z);
 
       // Puffed burgundy shoulder cap + upper arm + bent elbow + fitted forearm + leather wrist cuff
@@ -2908,75 +2992,75 @@ class Witch {
       add(placed(new THREE.TorusGeometry(0.07, 0.024, 6, 12, Math.PI * 1.4), gripPt.x, gripPt.y, gripPt.z, 0, Math.PI / 2, s > 0 ? 0.3 : -0.3), W.skin);
     }
 
-    // 7. BOTH LEGS straddling the broom + pointed curled matte-leather boots with gold buckles!
+    // 7. BOTH LEGS naturally astride the broom + pointed curled matte-leather boots with subdued clasps
     for (const s of [-1, 1]) {
-      const hip = new THREE.Vector3(s * 0.19, 0.12, 0.06);
-      const knee = new THREE.Vector3(s * 0.45, -0.14, -0.34);  // clear wide straddle readable from behind
-      const ankle = new THREE.Vector3(s * 0.42, -0.60, -0.02); // athletic riding angle outside broom
+      const hip = new THREE.Vector3(s * 0.13, 0.11, 0.06);
+      const knee = new THREE.Vector3(s * 0.24, -0.14, -0.30);  // naturally hugging broomstick flanks
+      const ankle = new THREE.Vector3(s * 0.21, -0.56, -0.04); // natural tucked rider boots below broom
 
-      add(placed(new THREE.SphereGeometry(0.11, 10, 8), hip.x, hip.y, hip.z), W.tunic);
-      add(cylinderBetween(hip, knee, 0.11, 0.086, 10), W.stocking);
-      add(placed(new THREE.SphereGeometry(0.086, 10, 8), knee.x, knee.y, knee.z), W.stocking);
-      add(cylinderBetween(knee, ankle, 0.084, 0.058, 10), W.stocking);
+      add(placed(new THREE.SphereGeometry(0.102, 10, 8), hip.x, hip.y, hip.z), W.tunic);
+      add(cylinderBetween(hip, knee, 0.104, 0.082, 10), W.stocking);
+      add(placed(new THREE.SphereGeometry(0.082, 10, 8), knee.x, knee.y, knee.z), W.stocking);
+      add(cylinderBetween(knee, ankle, 0.08, 0.056, 10), W.stocking);
 
-      // Matte-leather witch boot (flared calf cuff + ankle shaft + heel + upturned curled pointed toe + gold buckle)
+      // Matte-leather witch boot (flared calf cuff + ankle shaft + heel + upturned curled pointed toe)
       const calfMid = knee.clone().lerp(ankle, 0.44);
       const bootParts = [
-        cylinderBetween(calfMid, ankle, 0.08, 0.068, 10),
-        placed(new THREE.CylinderGeometry(0.106, 0.078, 0.1, 10), calfMid.x, calfMid.y + 0.01, calfMid.z, 0.28, 0, -s * 0.12),
-        placed(new THREE.SphereGeometry(0.074, 10, 8), ankle.x, ankle.y - 0.04, ankle.z - 0.02),
+        cylinderBetween(calfMid, ankle, 0.078, 0.066, 10),
+        placed(new THREE.CylinderGeometry(0.102, 0.076, 0.1, 10), calfMid.x, calfMid.y + 0.01, calfMid.z, 0.28, 0, -s * 0.08),
+        placed(new THREE.SphereGeometry(0.072, 10, 8), ankle.x, ankle.y - 0.04, ankle.z - 0.02),
         // Riding heel
-        placed(new THREE.BoxGeometry(0.088, 0.1, 0.088), ankle.x, ankle.y - 0.12, ankle.z + 0.03),
+        placed(new THREE.BoxGeometry(0.084, 0.1, 0.084), ankle.x, ankle.y - 0.12, ankle.z + 0.03),
       ];
       // Upturned curled pointed witch boot toe
       const toeCurve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(ankle.x, ankle.y - 0.06, ankle.z),
-        new THREE.Vector3(ankle.x + s * 0.03, ankle.y - 0.11, ankle.z - 0.2),
-        new THREE.Vector3(ankle.x + s * 0.06, ankle.y - 0.1, ankle.z - 0.36),
-        new THREE.Vector3(ankle.x + s * 0.09, ankle.y - 0.01, ankle.z - 0.48),
+        new THREE.Vector3(ankle.x + s * 0.02, ankle.y - 0.11, ankle.z - 0.2),
+        new THREE.Vector3(ankle.x + s * 0.04, ankle.y - 0.1, ankle.z - 0.36),
+        new THREE.Vector3(ankle.x + s * 0.06, ankle.y - 0.01, ankle.z - 0.48),
       ]);
-      bootParts.push(taperedTube(toeCurve, 10, 0.07, 0.015, 8, true));
+      bootParts.push(taperedTube(toeCurve, 10, 0.068, 0.015, 8, true));
       add(mergeAndDispose(bootParts), W.leather);
 
-      // Shiny metallic gold boot buckle + strap trim on outer & rear ankle
-      add(placed(new THREE.BoxGeometry(0.032, 0.075, 0.085), ankle.x + s * 0.076, ankle.y - 0.03, ankle.z - 0.05), W.gold);
-      add(placed(new THREE.TorusGeometry(0.072, 0.014, 6, 12), ankle.x, ankle.y - 0.02, ankle.z, Math.PI / 2), W.gold);
+      // Subtle matte antique-brass clasp on outer boot ankle (low contrast, zero glare)
+      add(placed(new THREE.BoxGeometry(0.022, 0.052, 0.062), ankle.x + s * 0.068, ankle.y - 0.03, ankle.z - 0.04), W.bootBuckle);
     }
 
-    // 8. SEPARATE SHOULDER-PINNED FLOWING CAPE (does NOT cover arms, waist, or legs!)
-    const capeAnchor = new THREE.Vector3(0, 0.85, 0.12).applyMatrix4(torso.matrix);
-    // Gold shoulder clasp brooches connecting cape cleanly to shoulders
+    // 8. WIDE FLOWING SHOULDER-PINNED MOONLIT CAPE (distinct dark-purple silhouette, leaves arms & boots readable)
+    const capeAnchor = new THREE.Vector3(0, 0.84, 0.13).applyMatrix4(torso.matrix);
+    // Subtle shoulder clasp brooches connecting cape cleanly across shoulders
     for (const s of [-1, 1]) {
-      add(placed(new THREE.SphereGeometry(0.044, 8, 6), s * 0.22, capeAnchor.y + 0.02, capeAnchor.z - 0.02), W.gold);
+      add(placed(new THREE.SphereGeometry(0.042, 8, 6), s * 0.26, capeAnchor.y + 0.02, capeAnchor.z - 0.02), W.gold);
     }
     this.capePivot = new THREE.Group();
     this.capePivot.position.copy(capeAnchor);
     rig.add(this.capePivot);
 
-    // Sleek subdivided cape mesh (165 verts) streaming high & back so elbows, waist & boots stay clearly visible!
-    const capeW = 0.56, capeL = 1.48;
-    const capeGeo = new THREE.PlaneGeometry(capeW, capeL, 10, 14);
+    // Wide subdivided flowing cape mesh (221 verts) flaring gracefully behind shoulders with cool lunar rim
+    const capeW = 1.06, capeL = 1.74;
+    const capeGeo = new THREE.PlaneGeometry(capeW, capeL, 12, 16);
     capeGeo.translate(0, -capeL * 0.5, 0);
     const cp = capeGeo.attributes.position;
     for (let i = 0; i < cp.count; i++) {
       const x = cp.getX(i), y = cp.getY(i);
       const t = clamp(-y / capeL, 0, 1);
       const nx = x / (capeW * 0.5);
-      // Slim between shoulders (0.54) → graceful billowing wave hem (1.22) leaving arms & boots unobstructed
-      const widthCurve = 0.54 + 0.68 * Math.pow(t, 0.9);
-      const archZ = 0.30 * Math.pow(t, 1.2) - (nx * nx) * 0.07 * (0.3 + 0.7 * t);
-      const hemScallop = (Math.cos(nx * Math.PI * 1.5) * 0.075) * Math.pow(t, 3);
+      // Fitted across shoulders (0.56) -> wide dramatic billowing gothic mantle (1.34)
+      const widthCurve = 0.56 + 0.78 * Math.pow(t, 0.86);
+      const drapeFold = Math.cos(nx * Math.PI * 2.0) * 0.045 * t;
+      const archZ = 0.34 * Math.pow(t, 1.15) - (nx * nx) * 0.11 * (0.25 + 0.75 * t) + drapeFold;
+      const hemScallop = (Math.cos(nx * Math.PI * 2.0) * 0.085) * Math.pow(t, 3);
       cp.setXYZ(i, x * widthCurve, y - hemScallop, archZ);
     }
     capeGeo.computeVertexNormals();
     this.cape = add(capeGeo, W.cape, this.capePivot);
-    this._registerCloth(this.cape, capeL, 1.0, 0.0, 0.055, 1.0);
+    this._registerCloth(this.cape, capeL, 1.05, 0.0, 0.065, 1.0);
 
     // 9. SEPARATE 2-RIBBON FLOWING SCARF (lifted clearly off back/cape so it never sticks!)
     add(placed(new THREE.TorusGeometry(0.145, 0.052, 8, 18), 0, 0.93, 0.01, Math.PI / 2 + 0.06), W.scarf, torso);
     const scarfAnchor = new THREE.Vector3(0, 0.92, 0.14).applyMatrix4(torso.matrix);
     this.scarfPivot = new THREE.Group();
-    this.scarfPivot.position.set(scarfAnchor.x, scarfAnchor.y + 0.04, scarfAnchor.z + 0.05);
+    this.scarfPivot.position.set(scarfAnchor.x, scarfAnchor.y + 0.06, scarfAnchor.z + 0.06);
     rig.add(this.scarfPivot);
     [
       { x: -0.14, len: 1.48, w: 0.15, ry: 0.22, rz: -0.14, phase: 0.5 },
@@ -2988,34 +3072,34 @@ class Witch {
       for (let i = 0; i < sp.count; i++) {
         const t = clamp(-sp.getY(i) / cfg.len, 0, 1);
         sp.setX(i, sp.getX(i) * (0.82 + 0.42 * t));
-        // Lifted clearly above the cape plane so ribbons float independently in the slipstream
-        sp.setZ(i, 0.18 + 0.36 * Math.pow(t, 1.15));
+        // Lifted clearly above the wide cape plane so ribbons float independently in the slipstream
+        sp.setZ(i, 0.22 + 0.40 * Math.pow(t, 1.15));
       }
       sg.computeVertexNormals();
       const sm = add(sg, W.scarf, this.scarfPivot);
-      sm.position.set(cfg.x, 0, 0.04);
+      sm.position.set(cfg.x, 0, 0.05);
       sm.rotation.set(0, cfg.ry, cfg.rz);
       this._registerCloth(sm, cfg.len, 1.38, cfg.phase, 0.11, 1.28);
     });
 
     /* -------------------------------------------------------------------------
-     * C. SWINGING FRONT FORGED LANTERN + WARM SPOTLIGHT + VOLUMETRIC LIGHT CONE
+     * C. SWINGING BROOM-TIP FORGED LANTERN + WARM SPOTLIGHT + VOLUMETRIC CONE
      * -----------------------------------------------------------------------*/
     const armCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-0.02, 0.31, -2.32),
-      new THREE.Vector3(0.14, 0.50, -2.42),
-      new THREE.Vector3(0.32, 0.60, -2.48),
-      new THREE.Vector3(0.46, 0.52, -2.48),
+      new THREE.Vector3(-0.02, 0.35, -2.68),
+      new THREE.Vector3(0.09, 0.52, -2.92),
+      new THREE.Vector3(0.22, 0.54, -3.14),
+      new THREE.Vector3(0.32, 0.44, -3.26),
     ]);
     const armParts = [
-      taperedTube(armCurve, 12, 0.024, 0.016, 6, true),
-      placed(new THREE.TorusGeometry(0.088, 0.02, 6, 12), -0.02, 0.31, -2.32, 0.18, 0, 0),
-      placed(new THREE.TorusGeometry(0.055, 0.013, 5, 10), 0.24, 0.48, -2.44),
+      taperedTube(armCurve, 12, 0.024, 0.015, 6, true),
+      placed(new THREE.TorusGeometry(0.078, 0.018, 6, 12), -0.02, 0.35, -2.68, 0.18, 0, 0),
+      placed(new THREE.TorusGeometry(0.048, 0.012, 5, 10), 0.14, 0.49, -2.98),
     ];
     add(mergeAndDispose(armParts), W.metal);
 
     this.lantern = new THREE.Group();
-    this.lantern.position.set(0.46, 0.52, -2.48);
+    this.lantern.position.set(0.32, 0.44, -3.26);
     rig.add(this.lantern);
 
     const cageParts = [
@@ -3032,23 +3116,23 @@ class Witch {
     }
     add(mergeAndDispose(cageParts), W.metal, this.lantern);
 
-    // Glowing HDR core inside forged cage (triggers clean selective Bloom)
-    const flame = add(placed(new THREE.SphereGeometry(0.11, 12, 10), 0, -0.50, 0, 0, 0, 0, 0.9, 1.32, 0.9), W.lanternGlow, this.lantern);
+    // Glowing HDR core inside forged cage (triggers clean selective Bloom far ahead of witch's torso)
+    const flame = add(placed(new THREE.SphereGeometry(0.105, 12, 10), 0, -0.50, 0, 0, 0, 0, 0.9, 1.30, 0.9), W.lanternGlow, this.lantern);
     flame.castShadow = false;
     const halo = new THREE.Sprite(new THREE.SpriteMaterial({
       map: glowTexture, color: 0xffa038, transparent: true,
-      opacity: 0.68, depthWrite: false, blending: THREE.AdditiveBlending,
+      opacity: 0.48, depthWrite: false, blending: THREE.AdditiveBlending,
     }));
-    halo.position.y = -0.50; halo.scale.setScalar(1.65); this.lantern.add(halo);
+    halo.position.y = -0.50; halo.scale.setScalar(1.22); halo.renderOrder = 5; this.lantern.add(halo);
 
-    // Local warm bounce light on witch & broomstick
-    this.light = new THREE.PointLight(0xff9e3c, 85, 36, 2);
-    this.light.position.set(0, -0.50, -0.06);
+    // Soft warm bounce light giving gentle rim glint along hat brim & cape edges without blowing out torso
+    this.light = new THREE.PointLight(0xff9e3c, 44, 26, 2);
+    this.light.position.set(0, -0.50, -0.22);
     this.lantern.add(this.light);
 
     // Warm Amber SpotLight aimed forward and slightly down along the flight path
-    this.spotLight = new THREE.SpotLight(0xff9c42, 360, 150, Math.PI / 4.8, 0.65, 1.35);
-    this.spotLight.position.set(0, -0.50, -0.10);
+    this.spotLight = new THREE.SpotLight(0xff9c42, 340, 150, Math.PI / 4.8, 0.65, 1.35);
+    this.spotLight.position.set(0, -0.50, -0.14);
     this.spotTarget = new THREE.Object3D();
     this.spotTarget.position.set(0, -4.6, -26);
     this.lantern.add(this.spotLight, this.spotTarget);
@@ -3056,7 +3140,7 @@ class Witch {
 
     // Volumetric Light Cone (open-ended ConeGeometry + smoothstep length & Fresnel edge shader)
     const beamLen = 30;
-    const beamGeo = new THREE.ConeGeometry(7.0, beamLen, 32, 1, true);
+    const beamGeo = new THREE.ConeGeometry(6.8, beamLen, 32, 1, true);
     beamGeo.translate(0, -beamLen * 0.5, 0); // apex at lantern origin, wide mouth at -beamLen
     this.beamMat = new THREE.ShaderMaterial({
       transparent: true,
@@ -3066,7 +3150,7 @@ class Witch {
       fog: false,
       uniforms: {
         uColor: { value: new THREE.Color(0xff9c42) },
-        uOpacity: { value: 0.27 },
+        uOpacity: { value: 0.22 },
         uTime: { value: 0 },
       },
       vertexShader: /* glsl */ `
@@ -3091,7 +3175,7 @@ class Witch {
         void main() {
           // vUv.y = 1.0 at lantern apex -> 0.0 at open mouth
           float dist = 1.0 - vUv.y;
-          float nearFade = smoothstep(0.0, 0.05, dist);
+          float nearFade = smoothstep(0.0, 0.06, dist);
           float farFade = 1.0 - smoothstep(0.15, 1.0, dist);
           float lengthAtten = nearFade * farFade * farFade;
           // Fresnel edge softness: zero at grazing silhouette borders, smooth amber beam glow in center
@@ -3104,9 +3188,9 @@ class Witch {
       `,
     });
     const beamMesh = new THREE.Mesh(beamGeo, this.beamMat);
-    beamMesh.position.set(0, -0.50, -0.10);
+    beamMesh.position.set(0, -0.50, -0.14);
     beamMesh.rotation.x = Math.PI / 2 - 0.16; // points straight forward (-Z) and ~9° down matching SpotLight
-    beamMesh.renderOrder = 3;
+    beamMesh.renderOrder = 4;
     beamMesh.castShadow = false;
     this.lantern.add(beamMesh);
     this.beamMesh = beamMesh;
@@ -3163,17 +3247,17 @@ class Witch {
     this.lantern.rotation.z = -s.roll * 0.65 + Math.sin(t * 2.9) * 0.055;
     this.lantern.rotation.x = s.throttle * 0.2 + speedN * 0.16 + Math.cos(t * 2.3) * 0.035;
     const flicker = 0.90 + 0.06 * Math.sin(t * 13.7) + 0.04 * Math.sin(t * 23.3);
-    this.light.intensity = 85 * flicker;
-    this.spotLight.intensity = 360 * flicker;
+    this.light.intensity = 44 * flicker;
+    this.spotLight.intensity = 340 * flicker;
     this.beamMat.uniforms.uTime.value = t;
   }
 
   _animateCloth(t, speedN) {
-    // Cape streams high & back from shoulder clasps leaving elbows, cinched waist & boots clearly visible!
-    const lift = 0.96 + speedN * 0.42 + Math.max(0, this.state.vy) * 0.015;
+    // Wide shoulder cape drapes prominently behind her and rises into wind waves with speed
+    const lift = 0.62 + speedN * 0.50 + Math.max(0, this.state.vy) * 0.015;
     this.capePivot.rotation.x = -lift;
-    this.scarfPivot.rotation.x = -(lift * 1.04 + 0.18);
-    this.hairPivot.rotation.x = 0.08 + speedN * 0.28 + Math.sin(t * 3.8) * 0.05;
+    this.scarfPivot.rotation.x = -(lift * 1.06 + 0.22);
+    this.hairPivot.rotation.x = 0.06 + speedN * 0.24 + Math.sin(t * 3.6) * 0.04;
     this.hairPivot.rotation.z = -this.state.roll * 0.22;
     for (const hl of this.hairLocks) {
       hl.mesh.rotation.x = Math.sin(t * (4.4 + speedN * 5.0) + hl.phase) * (0.045 + speedN * 0.06);
@@ -3347,13 +3431,14 @@ function buildCandies(prioritySpots, castleSpots, pumpkinGeos) {
     // Soft rotating luminous orbital ring framing each candy from afar
     const ring = new THREE.Mesh(geo.ring, ringMat);
     ring.rotation.set(0.7, rand(0, TAU), 0.25);
+    ring.renderOrder = 3;
     root.add(ring);
 
     const glow = new THREE.Sprite(new THREE.SpriteMaterial({
       map: glowTexture, color: glowColor,
       transparent: true, opacity: 0.62, depthWrite: false, blending: THREE.AdditiveBlending,
     }));
-    glow.scale.setScalar(5.5); root.add(glow);
+    glow.scale.setScalar(5.5); glow.renderOrder = 3; root.add(glow);
     group.add(root);
     return { root, spin, ring, glow, base: spot.clone(), phase: rand(0, TAU), color: glowColor, collected: false, anim: 0 };
   });
@@ -3447,14 +3532,18 @@ function buildGhosts(castleSpots) {
     const root = new THREE.Group();
     const body = new THREE.Group(); root.add(body);
     const tpl = ghostTemplates[i % ghostTemplates.length];
-    body.add(new THREE.Mesh(tpl.geo, MAT.ghost));
+    const cloak = new THREE.Mesh(tpl.geo, MAT.ghost);
+    cloak.renderOrder = 2;
+    body.add(cloak);
 
     // Shadowed hood cavity + glowing spectral inner core + two blooming eyes
     const inner = new THREE.Mesh(hoodInnerGeo, MAT.ghostHoodInner);
     inner.position.set(0, 0.88, 0.14);
+    inner.renderOrder = 2;
     body.add(inner);
     const core = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), MAT.ghostCore);
     core.position.set(0, 0.42, 0.08);
+    core.renderOrder = 2;
     body.add(core);
     for (const s of [-1, 1]) {
       const e = new THREE.Mesh(eyeGeo, MAT.ghostEye);
@@ -3464,9 +3553,9 @@ function buildGhosts(castleSpots) {
 
     // Soft translucent flowing tail wisps
     const trails = [new THREE.Mesh(trailA, MAT.ghostTrail), new THREE.Mesh(trailB, MAT.ghostTrail)];
-    trails.forEach((tr) => body.add(tr));
+    trails.forEach((tr) => { tr.renderOrder = 2; body.add(tr); });
 
-    const halo = new THREE.Sprite(haloMat); halo.scale.setScalar(5.8); halo.position.y = 0.55; root.add(halo);
+    const halo = new THREE.Sprite(haloMat); halo.scale.setScalar(5.8); halo.position.y = 0.55; halo.renderOrder = 2; root.add(halo);
     const scale = rand(1.45, 2.55);
     root.scale.setScalar(scale);
     group.add(root);
@@ -3496,6 +3585,7 @@ class Effects {
     const mat = new THREE.PointsMaterial({ color, size: 0.9, map: particleTexture, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
     mat.userData.bloom = true;
     const pts = new THREE.Points(geo, mat);
+    pts.renderOrder = 8;
     scene.add(pts);
     this.items.push({ pts, vel, life: 0 });
   }
@@ -3591,7 +3681,7 @@ class BroomSparks {
     });
     this.points = new THREE.Points(geo, this.mat);
     this.points.frustumCulled = false;
-    this.points.renderOrder = 4;
+    this.points.renderOrder = 7;
     this.points.name = "broom-sparks";
   }
 
@@ -3752,6 +3842,7 @@ function buildFireflies(pumpkinSpots) {
   });
   const points = new THREE.Points(geo, mat);
   points.name = "fireflies";
+  points.renderOrder = 6;
   return { points, mat };
 }
 
